@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Utilities;
 using SimplyLocalize.Pluralization;
@@ -17,44 +18,120 @@ namespace SimplyLocalize.Editor.Windows
         private readonly VisualElement rows;
         private readonly ListView warnings;
         private readonly HelpBox status;
+        private readonly DropdownField content, language;
+        private readonly Label issuesTitle;
+        private readonly Foldout breakdown;
+        private readonly Button saveDrafts;
+        internal event Action SaveDrafts;
+        private List<CoverageWarning> issues = new();
+        internal event Action<CoverageWarning> OpenIssue;
         public CoverageReport Report { get; private set; }
         public ProjectCoverageView(LocalizationProjectConfig config, string channelId = null, string setId = null,
             ILocalizationEditorTextReader textReader = null, ILocalizationEditorAssetReader assetReader = null, LocalizationPluralRules pluralRules = null)
         {
             this.config = config; this.channelId = channelId; this.setId = setId; this.textReader = textReader; this.assetReader = assetReader; this.pluralRules = pluralRules;
             name = "projectCoverage"; style.flexGrow = 1; style.paddingLeft = style.paddingRight = 16; style.paddingTop = 12;
-            Add(new Button(Reload) { text = "Check saved data", name = "refreshCoverage" });
+            var toolbar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            content = new DropdownField(new List<string> { "Text", "Assets" }, 0) { name = "coverageContent" };
+            language = new DropdownField(new List<string> { "All languages" }, 0) { name = "coverageLanguage" };
+            content.RegisterValueChangedCallback(_ => Render()); language.RegisterValueChangedCallback(_ => Render());
+            toolbar.Add(content); toolbar.Add(language);
+            toolbar.Add(new Button(() => LocalizationCodeSearchWindow.Open(config)) { name = "checkCodeKeys", text = "Check keys in C#",
+                tooltip = "Check literal calls in game scripts against the saved project keys." });
+            toolbar.Add(new Button(Reload) { text = "Check saved data", name = "refreshCoverage" });
+            saveDrafts = new Button(() => SaveDrafts?.Invoke()) { name = "saveCoverageDrafts" };
+            LanguagePickerStyle.Primary(saveDrafts); SetPendingDraftCount(0); toolbar.Add(saveDrafts); Add(toolbar);
             status = new HelpBox("", HelpBoxMessageType.Info) { name = "coverageStatus" }; Add(status);
-            rows = new VisualElement { name = "coverageRows" }; Add(rows);
-            warnings = new ListView { name = "coverageWarnings", virtualizationMethod = CollectionVirtualizationMethod.DynamicHeight, fixedItemHeight = 36,
-                makeItem = () => new Label { style = { whiteSpace = WhiteSpace.Normal, paddingTop = 6, paddingBottom = 6 } },
-                bindItem = (element, index) => ((Label)element).text = Report.Warnings[index].Level + " · " + Report.Warnings[index].Message };
-            warnings.style.height = 220; Add(warnings);
+            rows = new VisualElement { name = "coverageRows", style = { flexDirection = FlexDirection.Row, marginTop = 6 } }; Add(rows);
+            issuesTitle = LanguagePickerStyle.Heading(""); Add(issuesTitle);
+            warnings = new ListView { name = "coverageWarnings", virtualizationMethod = CollectionVirtualizationMethod.DynamicHeight,
+                selectionType = SelectionType.None, fixedItemHeight = 36, makeItem = MakeIssue, bindItem = BindIssue };
+            Add(warnings);
+            breakdown = new Foldout { text = "By language", value = false }; Add(breakdown);
             foreach (var child in contentContainer.Children()) child.style.flexShrink = 0;
             RegisterCallback<AttachToPanelEvent>(_ => LocalizationProjectUndo.Changed += Reload);
             RegisterCallback<DetachFromPanelEvent>(_ => Dispose()); Reload();
         }
+        internal void SetPendingDraftCount(int count)
+        {
+            saveDrafts.style.display = count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+            saveDrafts.text = count == 1 ? "Save 1 draft and check" : "Save " + count + " drafts and check";
+        }
+
         public void Reload()
         {
             Report = ProjectCoverageAnalyzer.Analyze(config, channelId, setId, textReader, assetReader, pluralRules);
-            status.text = Report.IsComplete ? "Saved data checked. Direct and fallback coverage are separate; whitespace counts as a runtime value. Unsaved edits are not included."
-                : "Check has errors. Unreadable sections have no totals; resolve the errors below before relying on coverage.";
-            status.messageType = Report.IsComplete ? HelpBoxMessageType.Info : HelpBoxMessageType.Error;
-            rows.Clear(); AddRows("Text", Report.TextCoverage); AddRows("Assets · any type", Report.AssetCoverage);
-            warnings.itemsSource = Report.Warnings; warnings.Rebuild();
+            var choices = new List<string> { "All languages" };
+            choices.AddRange(Report.TextCoverage.Concat(Report.AssetCoverage).Select(row => row.LanguageCode).Distinct());
+            string previous = language.value;
+            language.choices = choices;
+            language.SetValueWithoutNotify(choices.Contains(previous) ? previous : choices[0]);
+            Render();
         }
-        private void AddRows(string title, IEnumerable<LanguageCoverage> coverages)
+
+        private void Render()
         {
-            rows.Add(LanguagePickerStyle.Heading(title));
-            foreach (var row in coverages)
+            bool text = content.index == 0;
+            var kind = text ? LocalizationEntryKind.Text : LocalizationEntryKind.Asset;
+            var all = text ? Report.TextCoverage : Report.AssetCoverage;
+            var totals = all.Where(row => language.index <= 0 || row.LanguageCode == language.value).ToList();
+            bool known = totals.Count > 0;
+            status.messageType = Report.IsComplete ? HelpBoxMessageType.Info : HelpBoxMessageType.Error;
+            status.text = !Report.IsComplete ? "Saved data has errors. Check the issues for Text and Assets."
+                : "Saved data · Each entry is counted once per language.";
+            rows.Clear();
+            AddTotal("Direct", known, totals.Sum(row => row.TranslatedCount));
+            AddTotal("Via fallback", known, totals.Sum(row => row.FallbackCount));
+            AddTotal("Unavailable", known, totals.Sum(row => row.UnavailableCount));
+
+            issues = Report.Warnings.Where(w => (!w.Kind.HasValue || w.Kind == kind) &&
+                    (language.index <= 0 || w.LanguageCode == null || w.LanguageCode == language.value))
+                .OrderByDescending(w => w.Level).ThenByDescending(w => w.Unavailable)
+                .ThenBy(w => w.Key, StringComparer.Ordinal).ThenBy(w => w.LanguageCode, StringComparer.Ordinal).ToList();
+            issuesTitle.text = issues.Count == 0 ? "No issues" : "Issues (" + issues.Count + ")";
+            warnings.itemsSource = issues;
+            warnings.style.height = Math.Min(280, issues.Count * 56);
+            warnings.Rebuild();
+            breakdown.contentContainer.Clear();
+            foreach (var row in totals)
+                breakdown.Add(new Label(row.DisplayName + " · " + row.TranslatedCount + " direct   " + row.FallbackCount +
+                    " via fallback   " + row.UnavailableCount + " unavailable") { style = { whiteSpace = WhiteSpace.Normal } });
+        }
+
+        private void AddTotal(string title, bool known, int count)
+        {
+            var card = new VisualElement { style = { flexGrow = 1, flexBasis = 0, minWidth = 0, marginRight = 6 } };
+            LanguagePickerStyle.Card(card);
+            card.Add(new Label(title)); card.Add(LanguagePickerStyle.Heading(known ? count.ToString() : "—"));
+            rows.Add(card);
+        }
+
+        private VisualElement MakeIssue()
+        {
+            var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, paddingTop = 5, paddingBottom = 5 } };
+            var description = new VisualElement { style = { flexGrow = 1, flexBasis = 0, minWidth = 0 } };
+            description.Add(new Label { name = "issueKey", enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } });
+            description.Add(new Label { name = "issueSummary", enableRichText = false, style = { whiteSpace = WhiteSpace.Normal, opacity = 0.85f } });
+            description.RegisterCallback<ClickEvent>(e =>
             {
-                var card = new VisualElement(); LanguagePickerStyle.Card(card);
-                card.Add(new Label(row.DisplayName + " · " + row.LanguageCode));
-                card.Add(new Label(row.TotalCount == 0 ? "No registered entries" : "Direct " + row.TranslatedCount + "/" + row.TotalCount + " · With fallback " + row.AvailableCount + "/" + row.TotalCount)
-                    { name = "coverage_" + title + "_" + row.LanguageCode, style = { whiteSpace = WhiteSpace.Normal } });
-                card.Add(new Label("Present " + row.PresentCount + " · Empty " + row.EmptyKeys.Count + " · Whitespace " + row.WhitespaceKeys.Count + " · Unavailable " + row.UnavailableKeys.Count)
-                    { style = { whiteSpace = WhiteSpace.Normal } }); rows.Add(card);
-            }
+                if (e.button == 0 && row.userData is CoverageWarning w && w.EntryId != null) OpenIssue?.Invoke(w);
+            });
+            row.Add(description);
+            var badge = new Label { name = "issueLanguage" }; LanguagePickerStyle.Badge(badge); row.Add(badge);
+            row.Add(new Button(() => OpenIssue?.Invoke((CoverageWarning)row.userData)) { text = "Open", name = "openCoverageIssue" });
+            return row;
+        }
+
+        private void BindIssue(VisualElement row, int index)
+        {
+            var issue = issues[index]; row.userData = issue;
+            row.tooltip = issue.Message;
+            row.Q<Label>("issueKey").text = issue.Summary == null ? issue.Message : issue.Key;
+            var summary = row.Q<Label>("issueSummary");
+            summary.text = issue.Summary; summary.style.display = issue.Summary == null ? DisplayStyle.None : DisplayStyle.Flex;
+            var badge = row.Q<Label>("issueLanguage");
+            badge.text = issue.LanguageCode; badge.style.display = issue.LanguageCode == null ? DisplayStyle.None : DisplayStyle.Flex;
+            row.Q<Button>().style.display = issue.EntryId != null && OpenIssue != null ? DisplayStyle.Flex : DisplayStyle.None;
         }
         public void Dispose() => LocalizationProjectUndo.Changed -= Reload;
     }

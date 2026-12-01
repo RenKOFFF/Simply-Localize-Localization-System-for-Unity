@@ -59,6 +59,21 @@ namespace SimplyLocalize.Tests
             config.MainChannel.FallbackLanguage = null;
             Assert.That(Load().TryResolve(entry, "ru", out _), Is.False);
         }
+        [Test] public void DraftPreviewFollowsTheWholeChainWithoutChangingSavedCells()
+        {
+            config.MainChannel.SetFallback("pl", "ru");
+            var data = Load();
+            var edits = new Dictionary<string, string> { ["ru"] = "Привет" };
+            Assert.That(data.TryResolve(entry, "pl", edits, out var cell), Is.True);
+            Assert.That(cell.Language, Is.EqualTo("ru")); Assert.That(cell.Value, Is.EqualTo("Привет"));
+            edits["ru"] = null; edits["en"] = "Continue";
+            Assert.That(data.TryResolve(entry, "pl", edits, out cell), Is.True);
+            Assert.That(cell.Language, Is.EqualTo("en")); Assert.That(cell.Value, Is.EqualTo("Continue"));
+            edits["en"] = "";
+            Assert.That(data.TryResolve(entry, "pl", edits, out _), Is.False);
+            Assert.That(data.TryResolve(entry, "pl", out cell), Is.True); Assert.That(cell.Value, Is.EqualTo("Hello"));
+        }
+
         [Test] public void SnapshotFreezesKeysAndFallbackUntilExplicitReload()
         {
             var before = Load(); config.Sets[0].RenameEntry(entry, "welcome"); config.MainChannel.FallbackLanguage = null;

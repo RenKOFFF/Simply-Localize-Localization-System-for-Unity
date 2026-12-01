@@ -112,13 +112,25 @@ namespace SimplyLocalize.Editor.Data
             string key = Key(entryId); language = Language(language);
             return cells[language].TryGetValue(key, out cell);
         }
-        public bool TryResolve(string entryId, string language, out LocalizationEditorTextCell cell)
+        public bool TryResolve(string entryId, string language, out LocalizationEditorTextCell cell) =>
+            TryResolve(entryId, language, null, out cell);
+
+        internal bool TryResolve(string entryId, string language, IReadOnlyDictionary<string, string> edits, out LocalizationEditorTextCell cell)
         {
             string key = Key(entryId); language = Language(language);
             var visited = new HashSet<string>(StringComparer.Ordinal);
             while (!string.IsNullOrEmpty(language) && visited.Add(language))
             {
-                if (cells[language].TryGetValue(key, out cell) && !string.IsNullOrEmpty(cell.Value)) return true;
+                cells[language].TryGetValue(key, out cell);
+                if (edits != null && edits.TryGetValue(language, out string draft))
+                {
+                    if (!string.IsNullOrEmpty(draft))
+                    {
+                        cell = new LocalizationEditorTextCell(key, draft, language, cell?.Source, cell?.AssetPath);
+                        return true;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(cell?.Value)) return true;
                 language = fallbacks.TryGetValue(language, out var next) ? next : language == fallbackLanguage ? null : fallbackLanguage;
             }
             cell = null; return false;

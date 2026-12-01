@@ -7,6 +7,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -100,13 +101,13 @@ namespace SimplyLocalize.Tests
             Open(); Field<TextField>("newSetName").value = "Chapter"; Click("addSet");
             string set = config.Sets.Single(s => s.Name == "Chapter").Id, main = config.MainChannelId;
             Assert.That(config.MainChannel.SetIds, Does.Not.Contain(set));
-            Field<Toggle>("includeSet_" + main + "_" + set).value = true;
+            Field<DropdownField>("setLoading_" + main + "_" + set).value = "When needed";
             Assert.That(config.MainChannel.StartupSetIds, Does.Not.Contain(set));
             Field<DropdownField>("defaultSet_" + main).value = set;
-            Field<Toggle>("startupSet_" + main + "_" + set).value = true;
+            Field<DropdownField>("setLoading_" + main + "_" + set).value = "At startup";
             Assert.That(config.MainChannel.StartupSetIds, Does.Contain(set));
-            Undo.PerformUndo(); Assert.That(Field<Toggle>("startupSet_" + main + "_" + set).value, Is.False);
-            Field<Toggle>("includeSet_" + main + "_" + set).value = false;
+            Undo.PerformUndo(); Assert.That(Field<DropdownField>("setLoading_" + main + "_" + set).value, Is.EqualTo("When needed"));
+            Field<DropdownField>("setLoading_" + main + "_" + set).value = "Not connected";
             Assert.That(config.MainChannel.SetIds, Does.Contain(set)); Assert.That(Field<HelpBox>("settingsMessage").text, Does.Contain("default"));
         }
         [Test] public void RemovingBoundSetIsRejectedAndRemovingChannelKeepsSetsAndFiles()
@@ -118,31 +119,82 @@ namespace SimplyLocalize.Tests
             Assert.That(File.Exists(root + "/Resources/SimplyLocalize/Translations/en/Common.json"), Is.True);
             Assert.That(Field<Button>("removeChannel_" + config.MainChannelId), Is.Null);
         }
-        [Test] public void SourceConnectionValidatesResourcesAndRejectsCaseAliasesWithoutOverwriting()
+        [Test] public void ResourcesPickerValidatesTheFileAndKeepsExistingSources()
         {
             string set = config.Sets[0].Id; Open();
-            Field<TextField>("sourceAddress_" + set).value = "SimplyLocalize/Translations/en/Common".ToUpperInvariant(); Click("addSource_" + set);
+            var common = AssetDatabase.LoadAssetAtPath<TextAsset>(root + "/Resources/SimplyLocalize/Translations/en/Common.json");
+            Assert.That(Field<Button>("addSource_" + set).enabledSelf, Is.False);
+            Field<ObjectField>("sourceAsset_" + set).value = common; Click("addSource_" + set);
             Assert.That(Field<HelpBox>("settingsMessage").text, Does.Contain("already connected"));
+
+            string path = root + "/External.json";
+            File.WriteAllText(path, "{}"); AssetDatabase.ImportAsset(path);
+            Field<ObjectField>("sourceAsset_" + set).value = AssetDatabase.LoadAssetAtPath<TextAsset>(path);
+            Assert.That(Field<Button>("addSource_" + set).enabledSelf, Is.False);
+            Assert.That(Field<HelpBox>("sourceFileMessage_" + set).text, Does.Contain("Resources folder"));
             Assert.That(config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Count, Is.EqualTo(1));
-            Field<TextField>("sourceAddress_" + set).value = "DefinitelyMissing"; Click("addSource_" + set);
-            Assert.That(Field<HelpBox>("settingsMessage").text, Does.Contain("Missing"));
-            Field<TextField>("sourceProvider_" + set).value = "game-mods";
-            Field<TextField>("sourceAddress_" + set).value = "external-dialogue"; Click("addSource_" + set);
-            Assert.That(config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Last().ProviderId, Is.EqualTo("game-mods"));
+
+            path = root + "/Resources/More.json";
+            File.WriteAllText(path, "{\"translations\":{\"hello\":\"Hello\"}}"); AssetDatabase.ImportAsset(path);
+            Field<ObjectField>("sourceAsset_" + set).value = AssetDatabase.LoadAssetAtPath<TextAsset>(path); Click("addSource_" + set);
+            var added = config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Last();
+            Assert.That(added.Address, Is.EqualTo("More")); Assert.That(added.Kind, Is.EqualTo(LocalizationSourceKind.TextTable));
             Undo.PerformUndo(); Assert.That(config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Count, Is.EqualTo(1));
         }
-        [Test] public void ResourcesAssetSourceChecksTypeWithoutRegisteringAJsonAsAssetTable()
+        [Test] public void AssetTableAndCustomProviderUseSeparateForms()
         {
             string set = config.Sets[0].Id; Open();
-            Field<DropdownField>("sourceKind_" + set).value = "Assets";
-            Field<TextField>("sourceAddress_" + set).value = "SimplyLocalize/Translations/en/Common"; Click("addSource_" + set);
-            Assert.That(Field<HelpBox>("settingsMessage").text, Does.Contain("LocalizationAssetTable"));
             var table = ScriptableObject.CreateInstance<LocalizationAssetTable>();
-            string path = root + "/Resources/" + Path.GetFileName(root) + ".asset";
-            AssetDatabase.CreateAsset(table, path); AssetDatabase.SaveAssetIfDirty(table);
-            Field<DropdownField>("sourceKind_" + set).value = "Assets";
-            Field<TextField>("sourceAddress_" + set).value = Path.GetFileName(root); Click("addSource_" + set);
+            AssetDatabase.CreateAsset(table, root + "/Resources/" + Path.GetFileName(root) + ".asset");
+            Field<ObjectField>("sourceAsset_" + set).value = table; Click("addSource_" + set);
             Assert.That(config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Last().Kind, Is.EqualTo(LocalizationSourceKind.AssetTable));
+
+            Field<DropdownField>("sourceDelivery_" + set).value = "Custom provider";
+            Assert.That(Field<ObjectField>("sourceAsset_" + set).parent.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Field<TextField>("sourceProvider_" + set).value = "game-mods";
+            Field<TextField>("sourceAddress_" + set).value = "external-dialogue"; Click("addCustomSource_" + set);
+            var custom = config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Last();
+            Assert.That(custom.ProviderId, Is.EqualTo("game-mods")); Assert.That(custom.Address, Is.EqualTo("external-dialogue"));
+        }
+        [Test] public void WhenNeededSettingsAndOptionalPreloaderUseTheSelectedChannelAndSet()
+        {
+            string voice = config.AddChannel("Voice", new[] { "ru" }).Id;
+            string chapter = config.AddSet("Chapter").Id;
+            Save(); Open();
+            string route = voice + "_" + chapter;
+            Field<DropdownField>("setLoading_" + route).value = "When needed";
+            Assert.That(Field<DropdownField>("sourceLanguage_" + chapter).value, Is.EqualTo("ru"));
+            Field<DropdownField>("sourceLanguage_" + chapter).value = "en";
+            Field<DropdownField>("sourceDelivery_" + chapter).value = "Addressables";
+            Assert.That(Field<VisualElement>("sceneBinding_" + route), Is.Null);
+            var saved = EditorProjectSelection.Current;
+            var go = new GameObject("Optional preloader");
+            go.SetActive(false);
+            UnityEditor.Editor inspector = null;
+            try
+            {
+                EditorProjectSelection.Select(config);
+                var scope = go.AddComponent<Components.LocalizedContentSetScope>();
+                inspector = UnityEditor.Editor.CreateEditor(scope);
+                var form = inspector.CreateInspectorGUI();
+                host.rootVisualElement.Add(form);
+                form.Query<DropdownField>().ToList()[0].value = voice;
+                var picker = form.Query<DropdownField>().ToList()[1];
+                Assert.That(picker.choices, Does.Contain(chapter));
+                picker.value = chapter;
+                Assert.That(scope.ChannelId, Is.EqualTo(voice));
+                Assert.That(scope.SetId, Is.EqualTo(chapter));
+                Open();
+                Assert.That(Field<DropdownField>("sourceLanguage_" + chapter).value, Is.EqualTo("en"));
+                Assert.That(Field<DropdownField>("sourceDelivery_" + chapter).value, Is.EqualTo("Addressables"));
+            }
+            finally
+            {
+                host.rootVisualElement.Clear();
+                if (inspector != null) UnityEngine.Object.DestroyImmediate(inspector);
+                UnityEngine.Object.DestroyImmediate(go);
+                EditorProjectSelection.Select(saved?.Config, saved?.ChannelId, saved?.SetId);
+            }
         }
         [Test] public void LanguageActionTargetsChannelWithoutSelectingInspectorAndInitUndoWorks()
         {

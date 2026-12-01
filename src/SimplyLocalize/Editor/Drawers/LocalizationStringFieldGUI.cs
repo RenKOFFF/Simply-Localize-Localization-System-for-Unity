@@ -2,9 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SimplyLocalize.Editor.Data;
-using SimplyLocalize.Editor.Inspectors;
+using SimplyLocalize.Editor.Windows;
 using UnityEditor;
-using UnityEditor.Experimental.GraphView;
 using UnityEngine;
 
 namespace SimplyLocalize.Editor
@@ -39,12 +38,17 @@ namespace SimplyLocalize.Editor
                     if (GUI.Button(button, new GUIContent(display, "Existing text keys in Main's default set."), EditorStyles.popup))
                     {
                         var assign = LocalizationEditorFields.CaptureAssignment(property, false);
-                        var search = ScriptableObject.CreateInstance<KeySearchWindow>();
-                        search.Init(LocalizationEditorFields.StringEntries.Select(e => e.Key).ToList(), selected =>
+                        var scopeContext = LocalizationEditorFields.StringContext;
+                        button.position = GUIUtility.GUIToScreenPoint(button.position);
+                        EntryPickerPopup.Open(button, scopeContext?.Config, scopeContext?.ChannelId, LocalizationEntryKind.Text, id =>
                         {
-                            try { assign(selected, null); } catch (Exception failure) { EditorUtility.DisplayDialog("Simply Localize", failure.Message, "OK"); }
-                        });
-                        SearchWindow.Open(new SearchWindowContext(GUIUtility.GUIToScreenPoint(Event.current.mousePosition)), search);
+                            try
+                            {
+                                string key = id == null ? null : LocalizationEditorFields.StringEntries.Single(e => e.Id == id).Key;
+                                assign(key, null);
+                            }
+                            catch (Exception failure) { EditorUtility.DisplayDialog("Simply Localize", failure.Message, "OK"); }
+                        }, scopeContext?.SetId);
                     }
                 }
                 else

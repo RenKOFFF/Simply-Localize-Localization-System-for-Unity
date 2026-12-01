@@ -13,6 +13,8 @@ namespace SimplyLocalize.Editor.Utilities
         public List<string> MissingKeys;
         public int AvailableCount;
         public float AvailablePercentage;
+        public int FallbackCount => AvailableCount - TranslatedCount;
+        public int UnavailableCount => TotalCount - AvailableCount;
         public List<string> UnavailableKeys;
         public int PresentCount;
         public List<string> EmptyKeys;
@@ -24,6 +26,9 @@ namespace SimplyLocalize.Editor.Utilities
         public enum Severity { Info, Warning, Error }
         public Severity Level;
         public string Message;
+        internal string EntryId, Summary;
+        internal LocalizationEntryKind? Kind;
+        internal bool Unavailable;
         public string Key;
         public string LanguageCode;
     }

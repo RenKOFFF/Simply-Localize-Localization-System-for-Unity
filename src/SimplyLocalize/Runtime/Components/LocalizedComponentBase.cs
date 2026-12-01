@@ -13,6 +13,9 @@ namespace SimplyLocalize.Components
         [SerializeField] private string _setId;
         [SerializeField] private LocalizationEntryReference _entry;
         private bool explicitBinding;
+        private LocalizationSetUsage setUsage;
+        private int refreshVersion;
+        protected virtual LocalizationEntryKind? RequiredEntryKind => null;
         private LocalizationRuntime assignedRuntime, boundRuntime;
         private Task releaseCompletion = Task.CompletedTask;
         public string Key { get => _key; set { if (_key == value) return; _key = value; RefreshIfReady(); } }
@@ -50,7 +53,16 @@ namespace SimplyLocalize.Components
         private void Closing(LocalizationRuntime sender) { if (ReferenceEquals(boundRuntime, sender)) Attach(null); }
         private void Changed(LocalizationRuntime sender, IReadOnlyList<string> channels)
         { if (ReferenceEquals(boundRuntime, sender) && channels.Contains(EffectiveChannelId)) RefreshIfReady(); }
-        private void RefreshIfReady() { if (isActiveAndEnabled && IsReady) Refresh(); }
+        private void RefreshIfReady()
+        {
+            int version = ++refreshVersion;
+            bool ready = IsReady && isActiveAndEnabled;
+            string set = ready && RequiredEntryKind.HasValue
+                ? boundRuntime.FindDemandSet(EffectiveChannelId, EffectiveSetId, _key, _entry, RequiredEntryKind.Value) : null;
+            if (set != null) setUsage ??= new LocalizationSetUsage();
+            if (setUsage != null) TrackRelease(setUsage.Bind(ready ? boundRuntime : null, EffectiveChannelId, set));
+            if (ready && refreshVersion == version) Refresh();
+        }
         protected bool TryResolveText(out LocalizationTextValue value)
         {
             value = default;
@@ -64,7 +76,11 @@ namespace SimplyLocalize.Components
         protected void ReleaseOwned(LocalizationSourceLease owner)
         {
             if (owner == null) return;
-            var task = owner.ReleaseAsync();
+            TrackRelease(owner.ReleaseAsync());
+        }
+        private void TrackRelease(Task task)
+        {
+            if (task.IsCompletedSuccessfully) return;
             releaseCompletion = releaseCompletion.IsCompletedSuccessfully ? task : Task.WhenAll(releaseCompletion, task);
             Localization.Observe(task);
         }

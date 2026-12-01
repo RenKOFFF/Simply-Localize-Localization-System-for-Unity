@@ -18,6 +18,7 @@ namespace SimplyLocalize.Editor.Windows
         [SerializeField] private int _activeTabIndex;
         [SerializeField] private bool selectionInitialized;
         [SerializeField] private ProjectViewDraft entryDraft;
+        [SerializeField] private List<ProjectViewDraft> parkedText = new();
         private VisualElement _tabContent, _tabBar, scopeBar;
         private HelpBox windowMessage;
         private ProjectTranslationsView textView;
@@ -34,7 +35,7 @@ namespace SimplyLocalize.Editor.Windows
         public LocalizationProjectConfig ProjectConfig => _config;
         public EditorProjectContext Context => _config == null ? null : new EditorProjectContext(_config, channelId, setId);
         public int ActiveTabIndex => _activeTabIndex;
-        public bool HasPendingChanges => entryDraft?.IsPending == true || textView?.HasPendingChanges == true || assetView?.HasPendingChanges == true
+        public bool HasPendingChanges => parkedText.Count > 0 || entryDraft?.IsPending == true || textView?.HasPendingChanges == true || assetView?.HasPendingChanges == true
             || appearanceView?.HasPendingChanges == true || autoView?.HasPendingChanges == true || toolsView?.HasPendingChanges == true || AuxiliaryPending;
 
         [MenuItem("Window/Simply Localize/Localization Editor", priority = 100)]
@@ -47,6 +48,7 @@ namespace SimplyLocalize.Editor.Windows
             if (!CanNavigate()) return false;
             if (config != null) config.ValidateOrThrow();
             CaptureAuxiliaryState(); ClearAuxiliaryDrafts();
+            if (config == null) _activeTabIndex = 0;
             _config = config; selectionInitialized = true; channelId = config?.MainChannelId; setId = config?.MainChannel.DefaultSetId;
             selectedText = selectedAsset = appearanceLanguage = null;
             EditorProjectSelection.Select(config, channelId, setId); BuildUI(); return true;
@@ -56,7 +58,8 @@ namespace SimplyLocalize.Editor.Windows
             if (_config == null) return false;
             var context = new EditorProjectContext(_config, channel, set);
             if (channelId == context.ChannelId && setId == context.SetId) return true;
-            if (!CanNavigate()) return false;
+            bool browsingSets = _activeTabIndex == 4 && channelId == context.ChannelId && parkedText.Count > 0 && entryDraft?.IsPending != true;
+            if (!browsingSets && !CanNavigate()) return false;
             ClearAuxiliaryDrafts();
             channelId = context.ChannelId; setId = context.SetId; selectedText = selectedAsset = null;
             EditorProjectSelection.Select(_config, channelId, setId); BuildUI(); return true;
@@ -65,7 +68,19 @@ namespace SimplyLocalize.Editor.Windows
         {
             if (index < 0 || index >= Builtins.Length + customTabs.Count) throw new ArgumentOutOfRangeException(nameof(index));
             if (_activeTabIndex == index && _tabContent?.childCount > 0) return true;
-            if (!CanNavigate()) return false;
+            if (index == 4 && textView != null)
+            {
+                parkedText = textView.CaptureParked();
+                var active = textView.CaptureDraft();
+                if (active != null) parkedText.Add(active);
+            }
+            else
+            {
+                bool returningWithText = parkedText.Count > 0 && entryDraft?.IsPending != true &&
+                    (_activeTabIndex == 4 || assetView != null && !assetView.HasPendingChanges) &&
+                    (index == 0 || index == 1 || index == 4);
+                if (!returningWithText && !CanNavigate()) return false;
+            }
             CaptureSelection(); CaptureAuxiliaryState(); _activeTabIndex = index; BuildUI(); return true;
         }
         private void SetActiveTab(int index) => ShowTab(index);
@@ -99,6 +114,7 @@ namespace SimplyLocalize.Editor.Windows
         private void CaptureWindowState()
         {
             CaptureSelection(); CaptureAuxiliaryState();
+            if (textView != null) parkedText = textView.CaptureParked();
             var snapshot = textView?.CaptureDraft() ?? assetView?.CaptureDraft() ?? appearanceView?.CaptureDraft();
             if (snapshot != null) { entryDraft?.Dispose(); entryDraft = snapshot; }
         }
@@ -119,6 +135,17 @@ namespace SimplyLocalize.Editor.Windows
         {
             bool result = textView != null ? textView.SaveChanges() : assetView != null ? assetView.SaveChanges() : appearanceView != null ? appearanceView.SaveChanges()
                 : toolsView != null ? toolsView.ApplyPreview() : autoView != null ? autoView.ApplyPreview() : entryDraft?.IsPending != true;
+            if (result && textView == null && parkedText.Count > 0)
+            {
+                try
+                {
+                    ProjectTranslationsView.CommitDrafts(_config, channelId, parkedText);
+                    parkedText.Clear(); Changed();
+                    var coverage = _tabContent?.Q<ProjectCoverageView>();
+                    coverage?.SetPendingDraftCount(0); coverage?.Reload();
+                }
+                catch (Exception error) { ShowError(error.Message); result = false; }
+            }
             if (result) { entryDraft?.Dispose(); entryDraft = null; }
             UpdateUnsaved(); return result && !HasPendingChanges;
         }
@@ -126,7 +153,8 @@ namespace SimplyLocalize.Editor.Windows
         public override void DiscardChanges()
         {
             bool recoveryVisible = rootVisualElement.Q("draftRecovery") != null || rootVisualElement.Q("auxiliaryRecovery") != null;
-            entryDraft?.Dispose(); entryDraft = null; ClearAuxiliaryDrafts();
+            entryDraft?.Dispose(); entryDraft = null; parkedText.Clear(); ClearAuxiliaryDrafts();
+            _tabContent?.Q<ProjectCoverageView>()?.SetPendingDraftCount(0);
             if (textView != null) textView.Reload(true);
             if (assetView != null) assetView.Reload(true);
             if (appearanceView != null) appearanceView.Reload(true);
@@ -155,7 +183,7 @@ namespace SimplyLocalize.Editor.Windows
             if (_config == null) return;
             // Keep a recovered draft tied to its original route. Falling back here would
             // prevent Retry from working when the original channel/set is restored.
-            if (entryDraft?.IsPending == true || AuxiliaryPending) return;
+            if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending) return;
             var channel = _config.Channels.FirstOrDefault(c => c.Id == channelId) ?? _config.MainChannel;
             if (channel == null) { channelId = setId = null; return; }
             channelId = channel.Id;
@@ -168,16 +196,6 @@ namespace SimplyLocalize.Editor.Windows
             {
                 DisposeView(); rootVisualElement.Clear(); windowMessage = null; _tabContent = null; rootVisualElement.style.flexGrow = 1;
                 NormalizeContext(); DiscoverCustomTabs();
-                var header = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, paddingLeft = 12, paddingRight = 12, paddingTop = 8, paddingBottom = 8 } };
-                header.Add(new Label("Simply Localize") { style = { unityFontStyleAndWeight = FontStyle.Bold, fontSize = 14, flexGrow = 1 } });
-                var config = new ObjectField("Config") { name = "configField", objectType = typeof(LocalizationProjectConfig), allowSceneObjects = false, value = _config };
-                config.style.width = 350; config.labelElement.style.minWidth = 50; config.labelElement.style.width = 50;
-                config.RegisterValueChangedCallback(e =>
-                {
-                    try { if (!TrySelectConfig(e.newValue as LocalizationProjectConfig)) config.SetValueWithoutNotify(_config); }
-                    catch (Exception error) { config.SetValueWithoutNotify(_config); ShowError(error.Message); }
-                });
-                header.Add(config); rootVisualElement.Add(header);
                 scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap } }; rootVisualElement.Add(scopeBar); BuildScope();
                 _tabBar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, paddingLeft = 8 } }; rootVisualElement.Add(_tabBar);
                 _activeTabIndex = Mathf.Clamp(_activeTabIndex, 0, Builtins.Length + customTabs.Count - 1);
@@ -197,7 +215,7 @@ namespace SimplyLocalize.Editor.Windows
             catch (Exception error)
             {
                 ShowError(error.Message);
-                if (entryDraft?.IsPending == true || AuxiliaryPending)
+                if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending)
                 {
                     if (_tabContent == null) { _tabContent = new VisualElement { name = "tabContent" }; rootVisualElement.Add(_tabContent); }
                     DisposeView(); _tabContent.Clear(); ShowRecovery(error.Message);
@@ -207,7 +225,7 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void BuildScope()
         {
-            if (scopeBar == null) return; scopeBar.Clear(); if (_config == null) return;
+            if (scopeBar == null) return; scopeBar.Clear(); if (_config == null || _activeTabIndex == 7) return;
             var channelOptions = _config.Channels.Select(c => c.Id).ToList();
             if (!string.IsNullOrEmpty(channelId) && !channelOptions.Contains(channelId)) channelOptions.Add(channelId);
             string FormatChannel(string id) => _config.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? "Unavailable channel";
@@ -229,15 +247,15 @@ namespace SimplyLocalize.Editor.Windows
             if (_activeTabIndex == 8) { new DiagnosticsTab().Build(_tabContent); return; }
             if (_config == null)
             {
-                if (entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The project config is unavailable.");
-                else _tabContent.Add(new ProjectSetupView(this, config => { _activeTabIndex = 2; TrySelectConfig(config); }));
+                if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The project config is unavailable.");
+                else _tabContent.Add(new ProjectSetupView(this, config => { _activeTabIndex = 2; TrySelectConfig(config); }, TrySelectConfig));
                 return;
             }
             _config.ValidateOrThrow();
             bool needsSet = _activeTabIndex == 0 || _activeTabIndex == 1 || _activeTabIndex == 4 || _activeTabIndex == 5 || _activeTabIndex == 6;
             if (needsSet && string.IsNullOrEmpty(setId))
             {
-                if (entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The original content set is unavailable.");
+                if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The original content set is unavailable.");
                 else _tabContent.Add(new HelpBox("Connect a content set to this channel in Settings.", HelpBoxMessageType.Info));
                 return;
             }
@@ -246,15 +264,25 @@ namespace SimplyLocalize.Editor.Windows
             switch (_activeTabIndex)
             {
                 case 0: textView = new ProjectTranslationsView(_config, channelId, setId, Changed, LocalizationEditorReaders.Text); textView.DraftChanged += UpdateUnsaved; view = textView;
-                    if (entryDraft?.IsPending != true && selectedText != null) textView.SelectEntry(selectedText); break;
+                    textView.SelectedSetChanged += id =>
+                    {
+                        setId = id; selectedText = textView.SelectedEntryId; selectedAsset = null;
+                        EditorProjectSelection.Select(_config, channelId, setId); BuildScope();
+                    };
+                    textView.RestoreParked(parkedText);
+                    if (entryDraft?.IsPending != true && selectedText != null) textView.OpenResult(setId, selectedText, null); break;
                 case 1: assetView = new ProjectAssetsView(_config, channelId, setId, Changed, LocalizationEditorReaders.Assets); assetView.DraftChanged += UpdateUnsaved; view = assetView;
                     if (entryDraft?.IsPending != true && selectedAsset != null) assetView.SelectEntry(selectedAsset); break;
                 case 2: view = new ProjectLanguagesView(_config, this, channelId, Changed, EditAppearance); break;
                 case 3: appearanceView = new ProjectAppearanceView(_config, appearanceLanguage, Changed, LocalizationEditorReaders.ReadAppearance); appearanceView.DraftChanged += UpdateUnsaved; view = appearanceView; break;
-                case 4: view = new ProjectCoverageView(_config, channelId, setId, LocalizationEditorReaders.Text, LocalizationEditorReaders.Assets); break;
+                case 4:
+                    var coverage = new ProjectCoverageView(_config, channelId, setId, LocalizationEditorReaders.Text, LocalizationEditorReaders.Assets);
+                    coverage.OpenIssue += OpenCoverageIssue;
+                    coverage.SetPendingDraftCount(parkedText.Count);
+                    coverage.SaveDrafts += () => SavePendingChanges(); view = coverage; break;
                 case 5: autoView = new ProjectAutoLocalizeView(_config, channelId, setId, Changed); view = autoView; break;
                 case 6: toolsView = new ProjectToolsView(_config, channelId, setId, Changed); view = toolsView; break;
-                case 7: view = new ProjectSettingsView(_config, Changed, id => { if (TrySelectContext(id)) ShowTab(2); }); break;
+                case 7: view = new ProjectSettingsView(_config, Changed, id => { if (TrySelectContext(id)) ShowTab(2); }, TrySelectConfig); break;
                 default:
                     var tab = (IEditorTab)Activator.CreateInstance(customTabs[_activeTabIndex - Builtins.Length].type);
                     disposableView = tab as IDisposable;
@@ -271,10 +299,31 @@ namespace SimplyLocalize.Editor.Windows
                 }
                 catch (Exception error)
                 {
-                    DisposeView(); _tabContent.Clear(); _tabContent.Add(new ProjectDraftRecoveryView(entryDraft, error.Message, BuildUI, DiscardChanges));
+                    DisposeView(); _tabContent.Clear(); ShowRecovery(error.Message);
+                    return;
                 }
             }
+            if (textView != null) parkedText.Clear();
         }
+        private void OpenCoverageIssue(Utilities.CoverageWarning issue)
+        {
+            var set = _config.Sets.FirstOrDefault(item => item.Id == setId);
+            var channel = _config.Channels.FirstOrDefault(item => item.Id == channelId);
+            if (set == null || channel == null || !channel.SetIds.Contains(set.Id) || !channel.Languages.Contains(issue.LanguageCode)
+                || !set.Entries.Any(e => e.Id == issue.EntryId && e.Kind == issue.Kind))
+            { ShowError("This entry or language has changed. Check saved data again."); return; }
+            if (issue.Kind == LocalizationEntryKind.Text)
+            {
+                if (ShowTab(0)) textView?.OpenResult(setId, issue.EntryId, issue.LanguageCode);
+            }
+            else if (ShowTab(1) && assetView != null)
+            {
+                assetView.SelectEntry(issue.EntryId);
+                var field = assetView.Q<ObjectField>("asset_" + issue.LanguageCode);
+                if (field != null) { field.Focus(); assetView.Q<ScrollView>("assetDetails")?.ScrollTo(field); }
+            }
+        }
+
         private void DiscoverCustomTabs()
         {
             customTabs.Clear();

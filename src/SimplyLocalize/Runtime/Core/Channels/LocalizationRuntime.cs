@@ -202,6 +202,23 @@ namespace SimplyLocalize
                 }
             });
         }
+        internal string FindDemandSet(string channelId, string setId, string key, LocalizationEntryReference reference, LocalizationEntryKind kind)
+        {
+            if (!definition.Channels.TryGetValue(channelId, out var channel)) return null;
+            if (reference.IsSet)
+            {
+                if (definition.Index.Resolve(reference, out var entry) != LocalizationReferenceStatus.Found || entry.Kind != kind) return null;
+                setId = entry.SetId;
+            }
+            else
+            {
+                setId ??= channel.DefaultSetId;
+                if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(setId) || !channel.SetIds.Contains(setId)
+                    || !definition.Sets[setId].Keys.TryGetValue(key, out var registered) || registered != kind) return null;
+            }
+            return channel.StartupSetIds.Contains(setId) ? null : setId;
+        }
+
         public Task<LocalizationSetLease> AcquireSetAsync(string channelId, string setId, CancellationToken cancellationToken = default)
         {
             RequireReady(); var channel = Channel(channelId);

@@ -14,6 +14,7 @@ namespace SimplyLocalize.Tests
         internal UnityEngine.Object Icon;
         internal bool FailAssets;
         internal readonly Dictionary<string, LocalizationAppearance> Appearances = new();
+        internal Task LoadGate;
         internal int Loads;
         internal int Releases;
         internal Action OnRelease;
@@ -38,9 +39,10 @@ namespace SimplyLocalize.Tests
         }
         public LocalizationProviderCapabilities GetCapabilities(LocalizationSourceKind kind) =>
             new(LocalizationLoadUnit.Table, true, true);
-        public Task<LocalizationSourceLease> LoadAsync(LocalizationSourceRequest request, CancellationToken token)
+        public async Task<LocalizationSourceLease> LoadAsync(LocalizationSourceRequest request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested(); Loads++;
+            if (LoadGate != null) await LoadGate;
             LocalizationSourceData data;
             switch (request.Source.Kind)
             {
@@ -53,7 +55,7 @@ namespace SimplyLocalize.Tests
                     data = LocalizationSourceData.FromAssets(assets); break;
                 default: data = LocalizationSourceData.FromText(new Dictionary<string, string> { ["label"] = Text }); break;
             }
-            return Task.FromResult(new LocalizationSourceLease(data, () => { Releases++; OnRelease?.Invoke(); return Task.CompletedTask; }));
+            return new LocalizationSourceLease(data, () => { Releases++; OnRelease?.Invoke(); return Task.CompletedTask; });
         }
         // This assertion rejects unexpectedly asynchronous test operations instead of blocking Unity.
         internal static void Completed(Task operation)

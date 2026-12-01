@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.0] — 2026-12-01
+
+- Find a text entry by its translation, key or ID across the channel. Browse JSON tables by folder, edit several entries and save the drafts together. Tab moves between languages.
+- Preview fallback as you type. Open a Coverage issue at the affected entry and language. Run an optional C# key check before renaming a key.
+- Choose startup or on-demand loading in Settings. Active localized components share a set and release it after its last owner leaves. Use Content Set Preloader to start loading earlier.
+- Auto Localize now restores the entry ID when redoing a newly added scene component on Unity 2021.3.
+- Addressables is optional. Install it and connect a voice table from Settings, or continue using Resources. Existing 2.1 project configs and JSON tables keep their format.
+
 ## [2.1.0]
 
 **Upgrading from 2.0.2 requires manual setup and changes to game scripts.** Back up the project and record profile settings before replacing the package. [Upgrade steps](README.md#upgrading-from-202)

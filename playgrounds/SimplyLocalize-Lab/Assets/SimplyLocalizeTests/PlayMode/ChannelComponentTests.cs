@@ -38,6 +38,88 @@ namespace SimplyLocalize.Tests
             for (int i = objects.Count - 1; i >= 0; i--) if (objects[i] != null) Object.Destroy(objects[i]);
             objects.Clear(); yield return null;
         }
+        [Test] public void ActiveBindingsShareTheirSetAndReleaseItAfterTheLastConsumer()
+        {
+            var source = new ComponentSourceFixture();
+            var config = Track(source.CreateConfig("en"));
+            var set = config.Sets[0];
+            config.MainChannel.SetStartup(set.Id, false);
+            var runtime = Runtime(source, config);
+            var first = Label();
+            first.Entry = new LocalizationEntryReference(config.MainChannelId, set.Entries[0].Id);
+            first.Bind(runtime);
+            var second = Label();
+            second.Bind(runtime);
+            second.Key = "icon"; // Asset key on a text component.
+            second.gameObject.SetActive(true);
+            Assert.That(source.Loads, Is.Zero);
+            first.gameObject.SetActive(true);
+            Assert.That(first.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            second.Key = "label";
+            Assert.That(second.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            Assert.That(source.Loads, Is.EqualTo(2), "One text and one asset source");
+            first.gameObject.SetActive(false);
+            Assert.That(source.Releases, Is.Zero);
+            second.Key = "missing";
+            Assert.That(source.Releases, Is.EqualTo(2));
+            Assert.That(runtime.GetChannel(config.MainChannelId).ActiveSetIds, Is.Empty);
+            first.gameObject.SetActive(true);
+            Assert.That(first.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            Assert.That(source.Loads, Is.EqualTo(4));
+        }
+
+        [UnityTest] public IEnumerator DisabledBindingReleasesALateProviderResult()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            var source = new ComponentSourceFixture { LoadGate = gate.Task };
+            var config = Track(source.CreateConfig("en"));
+            config.MainChannel.SetStartup(config.Sets[0].Id, false);
+            var runtime = Runtime(source, config);
+            var label = Label();
+            label.Bind(runtime);
+            label.gameObject.SetActive(true);
+            label.gameObject.SetActive(false);
+            try
+            {
+                Assert.That(source.Loads, Is.Positive);
+                Assert.That(label.ReleaseCompletion.IsCompleted, Is.False);
+            }
+            finally { gate.SetResult(true); }
+            float deadline = Time.realtimeSinceStartup + 5;
+            while (!label.ReleaseCompletion.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
+            Completed(label.ReleaseCompletion);
+            Assert.That(label.GetComponent<Text>().text, Is.EqualTo("Original"));
+            Assert.That(runtime.GetChannel(config.MainChannelId).ActiveSetIds, Is.Empty);
+            Assert.That(source.Releases, Is.EqualTo(source.Loads));
+        }
+
+        [UnityTest] public IEnumerator RebindingDuringLoadKeepsTheNewRuntimeTranslation()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            var oldSource = new ComponentSourceFixture { LoadGate = gate.Task, Text = "Old" };
+            var nextSource = new ComponentSourceFixture { Text = "New" };
+            var config = Track(oldSource.CreateConfig("en"));
+            config.MainChannel.SetStartup(config.Sets[0].Id, false);
+            var first = Runtime(oldSource, config);
+            var second = Runtime(nextSource, config);
+            var label = Label();
+            label.Bind(first);
+            label.gameObject.SetActive(true);
+            try
+            {
+                label.Bind(second);
+                Assert.That(label.GetComponent<Text>().text, Is.EqualTo("New"));
+            }
+            finally { gate.SetResult(true); }
+            float deadline = Time.realtimeSinceStartup + 5;
+            while (!label.ReleaseCompletion.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
+            Completed(label.ReleaseCompletion);
+            Assert.That(label.GetComponent<Text>().text, Is.EqualTo("New"));
+            Assert.That(oldSource.Releases, Is.EqualTo(oldSource.Loads));
+            Assert.That(first.GetChannel(config.MainChannelId).ActiveSetIds, Is.Empty);
+            Assert.That(second.GetChannel(config.MainChannelId).ActiveSetIds, Does.Contain(config.Sets[0].Id));
+        }
+
         [Test] public void ExplicitRuntimeBindingIgnoresGlobalChangesAndReenableRestoresIt()
         {
             var firstSource = new ComponentSourceFixture { Text = "First" };

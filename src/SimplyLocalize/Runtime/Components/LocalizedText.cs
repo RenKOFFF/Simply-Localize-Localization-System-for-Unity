@@ -8,6 +8,7 @@ namespace SimplyLocalize.Components
     [AddComponentMenu("SimplyLocalize/Localized Text")]
     public class LocalizedText : LocalizedComponentBase
     {
+        protected override LocalizationEntryKind? RequiredEntryKind => LocalizationEntryKind.Text;
         private TMP_Text tmp;
         private Text legacy;
         private string originalText;

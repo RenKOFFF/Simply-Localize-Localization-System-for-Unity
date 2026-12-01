@@ -111,6 +111,117 @@ namespace SimplyLocalize.Tests
             Assert.That(window.Context.ChannelId, Is.EqualTo(config.MainChannelId));
             Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Draft")); Assert.That(File.ReadAllText(source), Is.EqualTo(before));
         }
+        [UnityTest] public IEnumerator CoverageOpensTheAffectedLanguageAndKeepsOtherDraftsThroughReload()
+        {
+            var other = config.Sets[0].AddEntry("menu/other").Id; SaveConfig(); window.FullRefresh();
+            View<ProjectTranslationsView>().SelectEntry(other);
+            Field<TextField>("translation_en").value = "Other draft";
+            Assert.That(window.ShowTab(4), Is.True);
+            RebuildAfterReload();
+            var coverage = View<ProjectCoverageView>();
+            var ru = coverage.Report.TextCoverage.Single(row => row.LanguageCode == "ru");
+            Assert.That(ru.FallbackCount, Is.EqualTo(1)); Assert.That(ru.UnavailableCount, Is.EqualTo(1));
+            Assert.That(window.HasPendingChanges, Is.True);
+            Field<DropdownField>("coverageLanguage").value = "ru";
+            yield return null; yield return null;
+            var button = coverage.Query<Button>("openCoverageIssue").ToList().Single(b =>
+                b.parent.userData is SimplyLocalize.Editor.Utilities.CoverageWarning w && w.EntryId == entry);
+            using (var submit = NavigationSubmitEvent.GetPooled()) { submit.target = button; button.SendEvent(submit); }
+            yield return null;
+            Assert.That(window.ActiveTabIndex, Is.Zero);
+            Assert.That(View<ProjectTranslationsView>().SelectedEntryId, Is.EqualTo(entry));
+            var field = Field<TextField>("translation_ru");
+            var focused = window.rootVisualElement.focusController.focusedElement as VisualElement;
+            Assert.That(focused == field || field.Contains(focused), Is.True);
+            field.value = "Привет";
+            Assert.That(window.SavePendingChanges(), Is.True);
+            Assert.That(File.ReadAllText(source), Does.Contain("Other draft"));
+            Assert.That(window.ShowTab(4), Is.True);
+            ru = View<ProjectCoverageView>().Report.TextCoverage.Single(row => row.LanguageCode == "ru");
+            Assert.That(ru.TranslatedCount, Is.EqualTo(1)); Assert.That(ru.UnavailableCount, Is.Zero);
+            Assert.That(ru.FallbackCount, Is.EqualTo(1));
+        }
+
+        [UnityTest] public IEnumerator AssetIssueOpensItsLanguageSlotWhileTextDraftStaysPending()
+        {
+            string asset = config.Sets[0].AddEntry("menu/portrait", LocalizationEntryKind.Asset).Id; SaveConfig();
+            window.FullRefresh(); Draft(); Assert.That(window.ShowTab(4), Is.True);
+            Field<DropdownField>("coverageContent").value = "Assets";
+            Field<DropdownField>("coverageLanguage").value = "ru";
+            yield return null; yield return null;
+            Click("openCoverageIssue");
+            yield return null;
+            Assert.That(window.ActiveTabIndex, Is.EqualTo(1));
+            Assert.That(View<ProjectAssetsView>().SelectedEntryId, Is.EqualTo(asset));
+            var slot = Field<UnityEditor.UIElements.ObjectField>("asset_ru");
+            Assert.That(slot, Is.Not.Null);
+            Assert.That(window.ShowTab(0), Is.True);
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Draft"));
+            Assert.That(File.ReadAllText(source), Does.Contain("Hello"));
+        }
+
+        [Test] public void SavingFromCoverageAfterChangingSetsRetainsTheOriginalDraftRoute()
+        {
+            var extra = config.AddSet("Chapter"); string extraId = extra.Id;
+            config.MainChannel.IncludeSet(extraId); extra.AddEntry("hello"); SaveConfig();
+            window.FullRefresh(); Draft();
+            Assert.That(window.ShowTab(4), Is.True);
+            Assert.That(window.TrySelectContext(config.MainChannelId, extraId), Is.True);
+            Assert.That(Field<Button>("saveCoverageDrafts").text, Is.EqualTo("Save 1 draft and check"));
+            Click("saveCoverageDrafts");
+            Assert.That(Field<Button>("saveCoverageDrafts").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(window.ActiveTabIndex, Is.EqualTo(4));
+            Assert.That(File.ReadAllText(source), Does.Contain("Draft"));
+            Assert.That(View<ProjectCoverageView>().Report.TextCoverage.All(c => c.UnavailableCount == 1), Is.True);
+            Assert.That(window.HasPendingChanges, Is.False);
+        }
+
+        [Test] public void SearchingInComponentPickerBindsByIdAfterRename()
+        {
+            label = new GameObject("Bound label", typeof(RectTransform), typeof(Text));
+            var component = label.AddComponent<SimplyLocalize.Components.LocalizedText>();
+            using var serialized = new SerializedObject(component);
+            var assign = LocalizationEditorFields.CaptureAssignment(serialized.FindProperty("_entry"), true);
+            EntryPickerPopup.Open(new Rect(100, 120, 240, 20), config, config.MainChannelId, LocalizationEntryKind.Text,
+                id => assign(id == null ? null : config.MainChannelId, id));
+            var popup = Resources.FindObjectsOfTypeAll<EntryPickerPopup>().Single();
+            try
+            {
+                var search = popup.rootVisualElement.Q<UnityEditor.UIElements.ToolbarSearchField>();
+                search.value = "ello";
+                using var enter = KeyDownEvent.GetPooled(new Event { type = EventType.KeyDown, keyCode = KeyCode.Return });
+                enter.target = search; search.SendEvent(enter);
+                Assert.That(component.Entry.EntryId, Is.EqualTo(entry));
+                View<ProjectTranslationsView>().SelectEntry(entry);
+                Field<TextField>("entryKey").value = "UI/Menu/Greeting";
+                Assert.That(window.SavePendingChanges(), Is.True);
+                LocalizationEditorBindings.ContextFor(component, out var resolved);
+                Assert.That(resolved.Key, Is.EqualTo("UI/Menu/Greeting"));
+                Assert.That(component.Entry.EntryId, Is.EqualTo(entry));
+            }
+            finally { if (popup != null) popup.Close(); }
+        }
+
+        [Test] public void ReloadRetainsDraftsForOtherEntriesAndRejectsConflictingBatch()
+        {
+            string other = config.Sets[0].AddEntry("other").Id; SaveConfig(); window.FullRefresh();
+            Draft();
+            var view = View<ProjectTranslationsView>();
+            view.OpenResult(config.Sets[0].Id, other, null);
+            Field<TextField>("translation_en").value = "Second draft";
+            RebuildAfterReload();
+            view = View<ProjectTranslationsView>();
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Second draft"));
+            view.OpenResult(config.Sets[0].Id, entry, null);
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Draft"));
+            File.WriteAllText(source, "{\"translations\":{\"hello\":\"Changed outside Unity\"}}");
+            Assert.That(window.SavePendingChanges(), Is.False);
+            Assert.That(window.HasPendingChanges, Is.True);
+            Assert.That(File.ReadAllText(source), Does.Not.Contain("Second draft"));
+            view.OpenResult(config.Sets[0].Id, other, null);
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Second draft"));
+        }
+
         [Test] public void SaveNavigationCommitsBeforeSwitchingChannel()
         {
             Draft(); Answer(0); Assert.That(window.TrySelectContext(voice), Is.True);

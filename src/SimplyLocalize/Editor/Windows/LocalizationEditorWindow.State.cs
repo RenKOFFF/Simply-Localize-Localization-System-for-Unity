@@ -24,6 +24,14 @@ namespace SimplyLocalize.Editor.Windows
         private void ClearAuxiliaryDrafts() { toolsState = null; autoState = null; }
         private void ShowRecovery(string reason)
         {
+            if (parkedText.Count > 0)
+            {
+                var drafts = new ScrollView();
+                if (entryDraft?.IsPending == true) drafts.Add(new ProjectDraftRecoveryView(entryDraft, reason, BuildUI, DiscardChanges));
+                foreach (var draft in parkedText) drafts.Add(new ProjectDraftRecoveryView(draft, reason, BuildUI, DiscardChanges));
+                _tabContent.Add(drafts);
+                return;
+            }
             if (entryDraft?.IsPending == true)
             {
                 _tabContent.Add(new ProjectDraftRecoveryView(entryDraft, reason, BuildUI, DiscardChanges));

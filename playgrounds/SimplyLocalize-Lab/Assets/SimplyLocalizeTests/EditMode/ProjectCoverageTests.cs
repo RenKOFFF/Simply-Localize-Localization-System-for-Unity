@@ -52,6 +52,22 @@ namespace SimplyLocalize.Tests
             Assert.That(report.Warnings.Any(w => w.Level == CoverageWarning.Severity.Error && w.Message.Contains("Cannot check text")), Is.True);
             reader.FailText = false; reader.FailAssets = true; report = Analyze(); Assert.That(report.AssetCoverage, Is.Empty); Assert.That(report.TextCoverage.Count, Is.EqualTo(2));
         }
+        [Test] public void UnreadableSourceHasUnknownTotalsAndNoLinkToAnUnregisteredKey()
+        {
+            string id = config.Sets[0].AddEntry("portrait", LocalizationEntryKind.Asset).Id;
+            reader.Assets["ru"]["extra"] = texture; reader.FailText = true;
+            using var view = new ProjectCoverageView(config, textReader: reader, assetReader: reader);
+            var counts = view.Q("coverageRows").Query<Label>().ToList();
+            Assert.That(counts.Count(l => l.text == "—"), Is.EqualTo(3));
+            view.Q<DropdownField>("coverageContent").value = "Assets";
+            view.Q<DropdownField>("coverageLanguage").value = "ru";
+            view.Reload();
+            var visible = view.Q<ListView>("coverageWarnings").itemsSource.Cast<CoverageWarning>().ToArray();
+            Assert.That(visible.Single(w => w.Key == "portrait").EntryId, Is.EqualTo(id));
+            Assert.That(visible.Single(w => w.Key == "extra").EntryId, Is.Null);
+            Assert.That(visible.All(w => w.Kind == LocalizationEntryKind.Asset), Is.True);
+        }
+
         [Test] public void ParameterAndPluralWarningsUseActualParserAndInstanceRules()
         {
             config.Sets[0].AddEntry("line"); reader.Text["en"]["line"] = "{{literal}} {name} {0|item|items}"; reader.Text["ru"]["line"] = "{0|предмет|предмета} {extra}";

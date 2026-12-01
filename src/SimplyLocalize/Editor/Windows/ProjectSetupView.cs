@@ -11,6 +11,9 @@ namespace SimplyLocalize.Editor.Windows
     public sealed class ProjectSetupView : ScrollView
     {
         public ProjectSetupView(EditorWindow owner, Action<LocalizationProjectConfig> configured)
+            : this(owner, configured, null) { }
+
+        internal ProjectSetupView(EditorWindow owner, Action<LocalizationProjectConfig> configured, Func<LocalizationProjectConfig, bool> selectExisting)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             if (configured == null) throw new ArgumentNullException(nameof(configured));
@@ -37,7 +40,12 @@ namespace SimplyLocalize.Editor.Windows
             languages.Changed += () => create.SetEnabled(languages.Selected.Count > 0);
             create.SetEnabled(languages.Selected.Count > 0); LanguagePickerStyle.Primary(create); create.style.marginTop = 16; create.style.height = 30;
             Add(create); Add(message);
-            var existing = new Label("Already configured? Select the project config in the field above."); existing.style.whiteSpace = WhiteSpace.Normal; existing.style.marginTop = 20; Add(existing);
+            Add(ProjectSettingsView.ConfigPicker(null, config =>
+            {
+                if (config == null) return false;
+                if (selectExisting != null) return selectExisting(config);
+                configured(config); return true;
+            }, error => { message.text = error; message.style.display = DisplayStyle.Flex; }));
         }
     }
 }

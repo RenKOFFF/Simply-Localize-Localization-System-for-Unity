@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.1.0**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.2.0**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.1.0"
+    "com.renkoff.simply-localize": "2.2.0"
   }
 }
 ```
@@ -81,6 +81,8 @@ Setup starts with Main/Common. Add independent or FollowMain channels only when 
 
 ### Translations Tab
 
+With several connected text tables, choose a folder or file in **Library**. Search still covers the whole channel. Clear the query to return to the selected table. Adding a key there registers it with an empty value in that table's default language file (or its first available language). Matching Resources paths such as `en/Story/Chapter03` and `ru/Story/Chapter03` appear as one table. Existing translations keep their original files.
+
 Choose an entry in the searchable, virtualized list, then edit its language values and
 description in the detail pane. Direct values and fallback results are shown separately.
 Save commits the draft; Cancel discards it. Moving between contexts with pending edits
@@ -119,6 +121,10 @@ empty, whitespace-only and fallback values, and checks parameters and plural for
 Unregistered keys are reported separately; failed or malformed sources make the check
 incomplete. Asset presence alone does not prove compatibility with every component type.
 The check does not change runtime state.
+
+**Check keys in C#** scans game scripts under Assets for the current build target. Click a result to open the file at the call. Built-in checks cover `Localization.Get`, `HasKey` and `GetAsset<T>` in Main's default set. Add methods such as `GameText.Get` under **Custom lookup methods** and scan to save. For wrappers, the first argument is the key and any set can match.
+
+Before saving a rename, click **Find usages in C#** to search for the saved key. The same action is in the key's context menu. This manual text search recognizes named calls and string literals. Calls through aliases or imported static methods may be missed. Computed keys appear separately. Conditional branches in the scanned files are included.
 
 ### Auto Localize Tab
 
@@ -199,7 +205,7 @@ public static class LanguageMenu
 
 Use `Localization.GetAsset<AudioClip>(key)` for audio and `Localization.ReloadAsync()` to reread sources. `AvailableLanguages` returns codes. An explicit bootstrap accepts a `LocalizationProjectConfig`. A game using dependency injection can own a `LocalizationRuntime`, await `InitializeAsync()` and call `ReleaseAsync()` at shutdown.
 
-For an independent channel, pass its ID to `runtime.SwitchLanguageAsync(channelId, "en")`. To load a chapter, keep the handle returned by `await runtime.AcquireSetAsync(channelId, setId)` and await `handle.ReleaseAsync()` when the chapter closes. Other owners can keep the same data loaded.
+For an independent channel, pass its ID to `runtime.SwitchLanguageAsync(channelId, "en")`. To wait for a chapter during a loading screen, keep the handle returned by `await runtime.AcquireSetAsync(channelId, setId)` and await `handle.ReleaseAsync()` when the chapter closes. Other owners can keep the same data loaded.
 
 ## Components
 
@@ -442,7 +448,18 @@ The tab appears automatically in the window's tab bar, sorted by `order`. No reg
 
 ### Custom source providers
 
-Implement `ILocalizationSourceProvider` in the game, register it by ID in `LocalizationSourceRegistry` and pass the registry to `Localization.InitializeAsync(config, providers: registry)`. Each successful load supplies a `LocalizationSourceLease` with a release action. The built-in Resources provider works out of the box. The package has no required Addressables or AssetBundle dependency. A game that stores translations in Addressables can supply its own provider.
+Implement `ILocalizationSourceProvider` in the game, register it by ID in `LocalizationSourceRegistry` and pass the registry to `Localization.InitializeAsync(config, providers: registry)`. Each successful load supplies a `LocalizationSourceLease` with a release action. The built-in Resources provider works out of the box. The package has no required Addressables or AssetBundle dependency.
+
+### Chapter voice with Addressables
+
+1. In **Settings**, create an independent Voice channel with `en` and a Chapter 1 content set. In **Channels → Voice**, choose **When needed** for Chapter 1. Subtitles can stay in Main.
+2. In **Content sets → Chapter 1 → Connect a source**, select `en` and **Addressables**. On first use, click **Install Addressables** and let Unity finish compiling. Choose **Create Addressables table** or select an existing table. Store Addressables tables outside Resources.
+3. Open **Assets**, select Voice and Chapter 1 at the top of the window, then add the voice key, assign the AudioClip and save. Select this entry on the **Localized Audio Clip** component next to the AudioSource.
+4. Enable the object with **Localized Audio Clip**. It requests the chapter set and assigns the clip when ready. Other active bindings share the same set. Disabling the last consumer releases the set.
+
+To start loading before the first line, add **SimplyLocalize → Content Set Preloader** to the chapter root and select **Channel** and **Content set** in its Inspector. The preloader keeps the set available while enabled. For a loading screen that must wait, use `AcquireSetAsync` as shown above.
+
+**Build Addressables content** builds the project's catalog and bundles for the active platform. For independent unloading, keep clips outside Resources and avoid direct scene references to them. New tables use separate bundles by default. Existing Addressables entries keep their original group.
 
 ## Attribute Reference
 

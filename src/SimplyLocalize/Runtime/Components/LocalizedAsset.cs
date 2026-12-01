@@ -5,6 +5,7 @@ namespace SimplyLocalize.Components
     /// <summary>Custom asset components implement ApplyAsset and ReadCurrentAsset. The base owns the resolved source.</summary>
     public abstract class LocalizedAsset<T> : LocalizedComponentBase where T : Object
     {
+        protected override LocalizationEntryKind? RequiredEntryKind => LocalizationEntryKind.Asset;
         private T original;
         private bool cached;
         private LocalizationSourceLease owner;
@@ -18,7 +19,12 @@ namespace SimplyLocalize.Components
             bool found = TryResolveAsset<T>(out var value);
             var next = found ? value.RetainSource() : null;
             var old = owner;
-            try { ApplyAsset(found ? (T)value.Asset : original); owner = next; }
+            try
+            {
+                if (found) ApplyAsset((T)value.Asset);
+                else RestoreAsset(original);
+                owner = next;
+            }
             catch
             {
                 owner = null;

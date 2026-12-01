@@ -239,7 +239,9 @@ namespace SimplyLocalize.Editor.Data
                         var component = target.GetComponent<LocalizedText>();
                         if (binding.PrefabPath == null)
                         {
-                            if (component == null) component = Undo.AddComponent<LocalizedText>(target); else Undo.RegisterCompleteObjectUndo(component, "Auto-Localize");
+                            if (component == null) component = Undo.AddComponent<LocalizedText>(target);
+                            // Unity 2021 redoes the addition with default fields unless the binding has its own undo snapshot.
+                            Undo.RegisterCompleteObjectUndo(component, "Auto-Localize");
                             ProjectAutoLocalize.Bind(component, channel, set, binding.EntryId, binding.Key);
                             if (PrefabUtility.IsPartOfPrefabInstance(component)) PrefabUtility.RecordPrefabInstancePropertyModifications(component);
                             EditorSceneManager.MarkSceneDirty(target.scene);

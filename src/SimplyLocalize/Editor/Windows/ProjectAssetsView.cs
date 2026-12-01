@@ -143,6 +143,7 @@ namespace SimplyLocalize.Editor.Windows
             details.Clear(); previews.Clear();
             var key = new TextField("Key") { name = "assetKey", value = pendingKey }; key.SetEnabled(edit != null);
             key.RegisterValueChangedCallback(e => { if (edit == null) return; pendingKey = e.newValue; UpdateSave(); }); details.Add(key);
+            LocalizationCodeSearchWindow.AttachToKey(key, details, config, selected, data.Entries[selected]);
             details.Add(new TextField("ID") { name = "assetId", value = selected, isReadOnly = true });
             if (edit == null) details.Add(new HelpBox("Preview only. " + editError, HelpBoxMessageType.Warning));
             var types = new[] { typeof(Object), typeof(Texture), typeof(Sprite), typeof(AudioClip), typeof(TMPro.TMP_FontAsset), typeof(Font), typeof(Material), typeof(GameObject) };

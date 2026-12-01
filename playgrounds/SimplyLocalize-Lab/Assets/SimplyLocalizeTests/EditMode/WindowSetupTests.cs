@@ -64,8 +64,14 @@ namespace SimplyLocalize.Tests
         {
             _window = ScriptableObject.CreateInstance<LocalizationEditorWindow>();
             _window.ShowUtility();
-            _window.rootVisualElement.Q<ObjectField>("configField").value = config;
+            _window.TrySelectConfig(config);
         }
+        private void ClearConfigViaSettings()
+        {
+            Assert.That(_window.ShowTab(7), Is.True);
+            Field<ObjectField>("configField").value = null;
+        }
+
         private EditorWindow Picker() => Resources.FindObjectsOfTypeAll<EditorWindow>().FirstOrDefault(w => w.GetType().Name == "LanguagePickerPopup");
         private void ClosePicker() { var picker = Picker(); if (picker != null) picker.Close(); }
         private T Field<T>(string name) where T : VisualElement
@@ -98,7 +104,7 @@ namespace SimplyLocalize.Tests
             File.WriteAllText(text, "{\"translations\":{\"play\":\"Play externally edited\"}}");
             byte[] original = File.ReadAllBytes(text);
             Open(config);
-            Field<ObjectField>("configField").value = null;
+            ClearConfigViaSettings();
             var selected = Selection.activeObject;
             Field<TextField>("languageSearch").value = "pl";
             Click("addSelectedLanguage");
@@ -316,7 +322,7 @@ namespace SimplyLocalize.Tests
         {
             var config = Config(); config.Languages.FirstOrDefault(l => l.Code == "en").DisplayName = "My English";
             EditorUtility.SetDirty(config); AssetDatabase.SaveAssetIfDirty(config);
-            Open(config); Field<ObjectField>("configField").value = null;
+            Open(config); ClearConfigViaSettings();
             Field<TextField>("languageSearch").value = "ro"; Click("addSelectedLanguage");
             Click("openCustomLanguage");
             Field<TextField>("customLanguageCode").value = "x-elvish";
@@ -330,7 +336,7 @@ namespace SimplyLocalize.Tests
 
         [Test] public void SetupSelection_NoneFallbackClearsExistingFallback()
         {
-            var config = Config(); Open(config); Field<ObjectField>("configField").value = null;
+            var config = Config(); Open(config); ClearConfigViaSettings();
             Field<DropdownField>("setupFallback").value = "";
             Click("createConfig");
             Assert.That(config.MainChannel.FallbackLanguage, Is.Null.Or.Empty);
@@ -340,7 +346,7 @@ namespace SimplyLocalize.Tests
 
         [Test] public void SetupAndLanguages_UseTheSameCompactPopup()
         {
-            var config = Config(); Open(config); Field<ObjectField>("configField").value = null;
+            var config = Config(); Open(config); ClearConfigViaSettings();
             Assert.That(_window.rootVisualElement.Q<TextField>("languageSearch"), Is.Null);
             Click("openLanguagePicker");
             var type = Picker().GetType();
@@ -399,6 +405,9 @@ namespace SimplyLocalize.Tests
             AssetDatabase.CreateAsset(other, _other + "/Other.asset");
             _window = ScriptableObject.CreateInstance<LocalizationEditorWindow>();
             _window.ShowUtility();
+            Assert.That(_window.ProjectConfig, Is.SameAs(config));
+            Assert.That(_window.rootVisualElement.Q<ObjectField>("configField"), Is.Null);
+            Assert.That(_window.ShowTab(7), Is.True);
             Assert.That(Field<ObjectField>("configField").value, Is.SameAs(config));
         }
     }

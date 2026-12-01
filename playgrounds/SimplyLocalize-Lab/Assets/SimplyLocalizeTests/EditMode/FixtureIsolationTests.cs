@@ -25,7 +25,12 @@ namespace SimplyLocalize.Tests
                     if (AssetDatabase.GetMainAssetTypeAtPath(dependency) == typeof(AudioClip))
                     {
                         var importer = (AudioImporter)AssetImporter.GetAtPath(dependency);
-                        Assert.That(importer.defaultSampleSettings.preloadAudioData, Is.False,
+#if UNITY_2022_2_OR_NEWER
+                        bool preload = importer.defaultSampleSettings.preloadAudioData;
+#else
+                        bool preload = importer.preloadAudioData;
+#endif
+                        Assert.That(preload, Is.False,
                             "Audio readiness must be exercised by LocalizationRuntime, not hidden by importer preloading.");
                     }
                 }

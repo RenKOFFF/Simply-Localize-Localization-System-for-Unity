@@ -16,6 +16,8 @@ namespace SimplyLocalize.Components
         private bool _autoPlay;
 
         private AudioSource _source;
+        private bool applied;
+        private string appliedLanguage;
 
         protected override void ApplyAsset(AudioClip asset)
         {
@@ -23,6 +25,10 @@ namespace SimplyLocalize.Components
 
             if (_source == null) return;
 
+            string language = Channel?.RequestedLanguage;
+            if (applied && _source.clip == asset && appliedLanguage == language) return;
+            applied = true;
+            appliedLanguage = language;
             _source.Stop();
             _source.clip = asset;
 
@@ -39,12 +45,13 @@ namespace SimplyLocalize.Components
         protected override void RestoreAsset(AudioClip asset)
         {
             CacheTarget();
-            if (_source == null) return;
+            if (_source == null || (!applied && _source.clip == asset)) return;
+            applied = false;
             _source.Stop();
             _source.clip = asset;
         }
 
-private void CacheTarget()
+        private void CacheTarget()
         {
             if (_source == null) _source = GetComponent<AudioSource>();
         }

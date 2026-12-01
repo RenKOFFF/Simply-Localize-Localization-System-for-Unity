@@ -8,6 +8,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.TestTools;
 using UnityEngine.UIElements;
@@ -46,6 +47,170 @@ namespace SimplyLocalize.Tests
         { view?.Dispose(); host.rootVisualElement.Clear(); view = new ProjectTranslationsView(config, setId: set, reader: reader); host.rootVisualElement.Add(view); }
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
 
+        [UnityTest] public IEnumerator TabMovesBetweenLanguagesWithoutChangingText()
+        {
+            Open(); view.SelectEntry(entry);
+            var english = Field<TextField>("translation_en");
+            var russian = Field<TextField>("translation_ru");
+            english.Focus();
+            yield return null;
+
+            void SendTab(bool reverse)
+            {
+                var target = (VisualElement)view.panel.focusController.focusedElement;
+                using var key = KeyDownEvent.GetPooled(new Event { type = EventType.KeyDown, keyCode = KeyCode.Tab,
+                    character = '\t', modifiers = reverse ? EventModifiers.Shift : EventModifiers.None });
+                key.target = target;
+                target.SendEvent(key);
+            }
+            bool FocusWithin(TextField field)
+            {
+                var focused = view.panel.focusController.focusedElement as VisualElement;
+                return field == focused || field.Contains(focused);
+            }
+
+            SendTab(false); yield return null;
+            Assert.That(FocusWithin(russian), Is.True);
+            SendTab(true); yield return null;
+            Assert.That(FocusWithin(english), Is.True);
+            Assert.That(english.value, Is.EqualTo("Hello"));
+            Assert.That(russian.value, Is.Empty);
+            Assert.That(view.HasPendingChanges, Is.False);
+        }
+
+        [UnityTest] public IEnumerator BlankLinesKeepFieldHeightAndWhitespaceRoundTrips()
+        {
+            Open(); view.SelectEntry(entry);
+            var russian = Field<TextField>("translation_ru");
+            yield return null;
+            float height = russian.layout.height;
+            Assert.That(height, Is.GreaterThan(0));
+            russian.Focus();
+            yield return null;
+            for (int i = 0; i < 30; i++)
+                host.SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.Return, character = '\n' });
+            yield return null;
+            Assert.That(russian.value.Replace("\r\n", "\n"), Is.EqualTo(new string('\n', 30)));
+            string text = russian.value + "\tконец и буквальные \\n, \\t";
+            russian.value = text;
+            yield return null;
+            Assert.That(russian.layout.height, Is.EqualTo(height).Within(1));
+            Assert.That(view.SaveChanges(), Is.True);
+            Assert.That(Field<TextField>("translation_ru").value, Is.EqualTo(text));
+        }
+
+        private string AddChapterTables()
+        {
+            var set = config.Sets[0];
+            string id = set.AddEntry("gate/knock").Id;
+            foreach (string code in new[] { "en", "ru" })
+            {
+                string address = "SimplyLocalize/Translations/" + code + "/Story/Chapter03";
+                string file = root + "/Resources/" + address + ".json";
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file, "{\"translations\":{\"gate/knock\":\"Knock\"}}");
+                set.SetSources(code, set.Sources.Single(s => s.Language == code).Sources.Concat(new[] {
+                    new LocalizationSourceReference("resources", address, LocalizationSourceKind.TextTable) }).ToArray());
+            }
+            SaveConfig(); AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            return id;
+        }
+
+        [Test] public void SingleTableNeedsNoLibraryOrDestinationPicker()
+        {
+            Open();
+            Assert.That(Field<VisualElement>("translationLibrary").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(Field<VisualElement>("newKeyTable").style.display.value, Is.EqualTo(DisplayStyle.None));
+        }
+
+        [Test] public void ClearingGlobalSearchRestoresChapterAndParkedDrafts()
+        {
+            string chapterId = AddChapterTables();
+            Open();
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            var tables = Field<ListView>("libraryTables");
+            tables.selectedIndex = tables.itemsSource.IndexOf(library.Library.Scopes.Single(s => s.Path == "Story" && s.Table == null));
+            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.EqualTo(1));
+            Assert.That(view.SelectedEntryId, Is.EqualTo(chapterId));
+            Field<TextField>("translation_ru").value = "Draft in chapter";
+            Search("Hello"); OpenFirstMatch();
+            Assert.That(view.SelectedEntryId, Is.EqualTo(entry));
+            Field<TextField>("translation_en").value = "Draft in Common";
+            Search("");
+            Assert.That(view.SelectedEntryId, Is.EqualTo(chapterId));
+            Assert.That(Field<TextField>("translation_ru").value, Is.EqualTo("Draft in chapter"));
+            Assert.That(view.SaveChanges(), Is.True);
+            Assert.That(File.ReadAllText(PathFor("en")), Does.Contain("Draft in Common"));
+            Assert.That(File.ReadAllText(PathFor("ru").Replace("Common.json", "Story/Chapter03.json")), Does.Contain("Draft in chapter"));
+        }
+
+        [Test] public void CreatingKeyInSelectedTableKeepsBothLanguageFilesAfterReopening()
+        {
+            AddChapterTables(); Open();
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            library.Pick(library.Library.Scopes.Single(s => s.Path == "Story/Chapter03"));
+            FileInfo common = new FileInfo(PathFor("en"));
+            var before = File.ReadAllBytes(common.FullName);
+            Field<TextField>("newTextKey").value = "gate/open";
+            var add = Field<Button>("addTextKey");
+            using var submit = NavigationSubmitEvent.GetPooled(); submit.target = add; add.SendEvent(submit);
+            Assert.That(Field<TextField>("entryKey").value, Is.EqualTo("gate/open"), Field<HelpBox>("textMessage").text);
+            Assert.That(Field<TextField>("translation_en").value, Is.Empty);
+            Field<TextField>("translation_ru").value = "Open the gate";
+            Assert.That(view.SaveChanges(), Is.True, Field<HelpBox>("textMessage").text);
+            Assert.That(File.ReadAllBytes(common.FullName), Is.EqualTo(before));
+            Assert.That(File.ReadAllText(PathFor("ru")), Does.Not.Contain("gate/open"));
+            Open();
+            library = Field<TranslationLibraryView>("translationLibrary");
+            library.Pick(library.Library.Scopes.Single(s => s.Path == "Story/Chapter03"));
+            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.EqualTo(2));
+            Assert.That(File.ReadAllText(PathFor("ru").Replace("Common.json", "Story/Chapter03.json")), Does.Contain("Open the gate"));
+        }
+
+        [Test] public void ExistingTranslationInAnotherFileStaysThereWhenEditingThroughChapter()
+        {
+            string id = AddChapterTables();
+            string ruChapter = PathFor("ru").Replace("Common.json", "Story/Chapter03.json");
+            File.WriteAllText(ruChapter, "{\"translations\":{}}");
+            File.WriteAllText(PathFor("ru"), "{\"translations\":{\"gate/knock\":\"Existing\"}}");
+            Open();
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            library.Pick(library.Library.Scopes.Single(s => s.Path == "Story/Chapter03"));
+            Assert.That(view.SelectedEntryId, Is.EqualTo(id));
+            Assert.That(Field<Label>("translationFile_ru").text, Is.EqualTo("ru/Common.json"));
+            Field<TextField>("translation_ru").value = "Changed";
+            Assert.That(view.SaveChanges(), Is.True);
+            Assert.That(File.ReadAllText(ruChapter), Does.Not.Contain("gate/knock"));
+            Assert.That(File.ReadAllText(PathFor("ru")), Does.Contain("Changed"));
+        }
+
+        [Test] public void IdenticalFilenamesInSeparateDirectoriesKeepSeparateWriteTargets()
+        {
+            AddChapterTables();
+            string address = "SimplyLocalize/Translations/en/Archive/Chapter03";
+            string path = root + "/Resources/" + address + ".json";
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, "{\"translations\":{}}");
+            var set = config.Sets[0];
+            set.SetSources("en", set.Sources.Single(s => s.Language == "en").Sources.Concat(new[] {
+                new LocalizationSourceReference("resources", address, LocalizationSourceKind.TextTable) }).ToArray());
+            SaveConfig(); AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            Open();
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            var archive = library.Library.Scopes.Single(s => s.Path == "Archive/Chapter03");
+            var story = library.Library.Scopes.Single(s => s.Path == "Story/Chapter03");
+            Assert.That(story.Table.Addresses.Keys, Is.EquivalentTo(new[] { "en", "ru" }));
+            Assert.That(archive.Table.Addresses.Keys, Is.EquivalentTo(new[] { "en" }));
+            library.SetNarrow(true);
+            Field<PopupField<TranslationTableLibrary.Scope>>("compactLibrary").value = archive;
+            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.Zero);
+            Field<TextField>("newTextKey").value = "archived";
+            var add = Field<Button>("addTextKey");
+            using var submit = NavigationSubmitEvent.GetPooled(); submit.target = add; add.SendEvent(submit);
+            Assert.That(File.ReadAllText(path), Does.Contain("archived"));
+            Assert.That(File.ReadAllText(PathFor("en").Replace("Common.json", "Story/Chapter03.json")), Does.Not.Contain("archived"));
+        }
+
         [Test] public void AddingAnotherKeyClosesThePreviousSelectionBeforeReload()
         {
             Open();
@@ -76,6 +241,51 @@ namespace SimplyLocalize.Tests
             Assert.That(view.HasPendingChanges, Is.False); Assert.That(Field<Button>("saveText").enabledSelf, Is.False);
             Assert.That(File.ReadAllBytes(PathFor("ru")), Is.EqualTo(before));
         }
+        [UnityTest] public IEnumerator ClearingTheFieldPreviewsTheSameFallbackAsTheRuntime()
+        {
+            Open(); view.SelectEntry(entry);
+            var english = Field<TextField>("translation_en");
+            var russian = Field<TextField>("translation_ru");
+            var hint = Field<Label>("translationFallback_ru");
+            russian.value = "Привет";
+            Assert.That(hint.style.display.value, Is.EqualTo(DisplayStyle.None));
+            russian.value = "";
+            english.value = "Continue";
+            Assert.That(hint.text, Does.Contain("en: Continue"));
+            english.value = "";
+            Assert.That(hint.text, Is.EqualTo("Translation unavailable"));
+            english.value = "Continue";
+            russian.value = "  ";
+            Assert.That(hint.text, Does.Contain("Whitespace only"));
+            Assert.That(view.SaveChanges(), Is.True);
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            using (var runtime = new LocalizationRuntime(config))
+            {
+                var ready = runtime.InitializeAsync("ru");
+                float deadline = Time.realtimeSinceStartup + 15;
+                while (!ready.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
+                Assert.That(ready.IsCompleted, Is.True, "Runtime initialization timed out.");
+                ready.GetAwaiter().GetResult();
+                Assert.That(runtime.GetChannel().TryGetText("hello", out var result), Is.True);
+                Assert.That(result.Text, Is.EqualTo("  ")); Assert.That(result.Language, Is.EqualTo("ru"));
+            }
+
+            Field<TextField>("translation_ru").value = "";
+            Assert.That(Field<Label>("translationFallback_ru").text, Does.Contain("en: Continue"));
+            Assert.That(view.SaveChanges(), Is.True);
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            using (var runtime = new LocalizationRuntime(config))
+            {
+                var ready = runtime.InitializeAsync("ru");
+                float deadline = Time.realtimeSinceStartup + 15;
+                while (!ready.IsCompleted && Time.realtimeSinceStartup < deadline) yield return null;
+                Assert.That(ready.IsCompleted, Is.True, "Runtime initialization timed out.");
+                ready.GetAwaiter().GetResult();
+                Assert.That(runtime.GetChannel().TryGetText("hello", out var result), Is.True);
+                Assert.That(result.Text, Is.EqualTo("Continue")); Assert.That(result.Language, Is.EqualTo("en"));
+            }
+        }
+
         [Test] public void ExternalEditBlocksSaveKeepsTypedTextAndNeedsExplicitDiscardToReload()
         {
             Open(); view.SelectEntry(entry); Field<TextField>("translation_en").value = "Typed";
@@ -119,7 +329,7 @@ namespace SimplyLocalize.Tests
                 foreach (string language in new[] { "en", "ru" }) create.CreateTextSource(setId, language, root + "/Resources/" + Path.GetFileName(root) + language + ".json");
                 create.Commit();
             }
-            Open(); view.SelectEntry(entry); Assert.That(view.MoveEntry(setId), Is.True);
+            Open(); view.SelectEntry(entry); Assert.That(view.MoveEntry(setId), Is.True, Field<HelpBox>("textMessage").text);
             Assert.That(config.Sets[0].Entries.Any(e => e.Id == entry), Is.False); Assert.That(config.Sets.Single(s => s.Id == setId).Entries.Single().Id, Is.EqualTo(entry));
             Open(setId); view.SelectEntry(entry); Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Hello"));
             Assert.That(File.ReadAllText(PathFor("en")), Does.Not.Contain("hello"));
@@ -165,6 +375,105 @@ namespace SimplyLocalize.Tests
             Assert.That(view.SaveChanges(), Is.True); Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Hello"));
             Assert.That(Field<TextField>("translation_ru").value, Is.EqualTo("Привет"));
         }
+        private ListView Search(string term)
+        {
+            Field<UnityEditor.UIElements.ToolbarSearchField>("textSearch").value = term;
+            return Field<ListView>("textEntries");
+        }
+
+        private void OpenFirstMatch()
+        {
+            var search = Field<UnityEditor.UIElements.ToolbarSearchField>("textSearch");
+            using var enter = KeyDownEvent.GetPooled(new Event { type = EventType.KeyDown, keyCode = KeyCode.Return });
+            enter.target = search; search.SendEvent(enter);
+        }
+
+        [Test] public void SearchFindsDirectTextInAnySetAndSavesDraftsTogether()
+        {
+            var other = config.AddSet("Dialogue");
+            string otherId = other.AddEntry("hello").Id;
+            config.MainChannel.IncludeSet(other.Id); SaveConfig();
+            string address = root + "/Resources/" + Path.GetFileName(root) + "Ru.json";
+            using (var create = new LocalizationProjectEdit(config, other.Id))
+            { create.CreateTextSource(other.Id, "ru", address); create.Commit(); }
+            File.WriteAllText(address, "{\"translations\":{\"hello\":\"Продолжить игру\"}}");
+            File.WriteAllText(PathFor("ru"), "{\"translations\":{\"hello\":\"Начать новую игру\"}}");
+            Open();
+            Assert.That(Search("игру").itemsSource.Count, Is.EqualTo(2));
+            Assert.That(Search("продолжить").itemsSource.Count, Is.EqualTo(1)); OpenFirstMatch();
+            Assert.That(view.SelectedEntryId, Is.EqualTo(otherId));
+            Field<TextField>("translation_ru").value = "Más tarde";
+            Search(entry); OpenFirstMatch();
+            Assert.That(view.SelectedEntryId, Is.EqualTo(entry));
+            Field<TextField>("translation_en").value = "再開";
+            Assert.That(Search("tarde").itemsSource.Count, Is.EqualTo(1)); OpenFirstMatch();
+            Assert.That(Field<TextField>("translation_ru").value, Is.EqualTo("Más tarde"));
+            Assert.That(Search("再開").itemsSource.Count, Is.EqualTo(1)); OpenFirstMatch();
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("再開"));
+            Assert.That(File.ReadAllText(address), Does.Contain("Продолжить"));
+            using var saveKey = KeyDownEvent.GetPooled(new Event { type = EventType.KeyDown, keyCode = KeyCode.S, modifiers = EventModifiers.Control });
+            saveKey.target = view; view.SendEvent(saveKey);
+            Assert.That(view.HasPendingChanges, Is.False, Field<HelpBox>("textMessage").text);
+            Assert.That(File.ReadAllText(address), Does.Contain("Más tarde"));
+            Assert.That(File.ReadAllText(PathFor("en")), Does.Contain("再開"));
+            Assert.That(Search(Guid.NewGuid().ToString("D")).itemsSource.Count, Is.Zero);
+            Assert.That(Field<Label>("entrySearchStatus").text, Does.Contain("ID unavailable"));
+        }
+
+        [Test] public void TranslatedRowsReadSourcesOnceAndRefreshAfterExternalEdit()
+        {
+            var reader = new CountingReader();
+            Open(reader: reader);
+            Assert.That(Search("こんにちは").itemsSource.Count, Is.EqualTo(1));
+            int loaded = reader.Reads;
+            Assert.That(Search("á").itemsSource.Count, Is.EqualTo(1));
+            Assert.That(Search("無").itemsSource.Count, Is.Zero);
+            Assert.That(reader.Reads, Is.EqualTo(loaded));
+            reader.Value = "再挑戦"; LocalizationEditorReaders.Invalidate();
+            Assert.That(Search("再挑戦").itemsSource.Count, Is.EqualTo(1));
+            Assert.That(Search("こんにちは").itemsSource.Count, Is.Zero);
+        }
+
+        [Test] public void SearchRanksExactTextAndShowsOnlyDirectLanguages()
+        {
+            var extra = config.AddSet("Dialogue");
+            string fromOtherSet = extra.AddEntry("hello").Id;
+            string partial = config.Sets[0].AddEntry("UI/ContinueHint").Id;
+            config.MainChannel.IncludeSet(extra.Id); SaveConfig();
+            File.WriteAllText(PathFor("en"), "{\"translations\":{\"hello\":\"Continue\",\"UI/ContinueHint\":\"Continue playing\"}}");
+            File.WriteAllText(PathFor("ru"), "{\"translations\":{\"UI/ContinueHint\":\"Continue playing\"}}");
+            var index = new ChannelEntrySearch(config, config.MainChannelId, LocalizationEntryKind.Text, null);
+            var hits = index.Find("continue");
+            Assert.That(hits.Select(h => h.Entry.Id), Is.EqualTo(new[] { entry, partial }));
+            Assert.That(hits[0].Language, Is.EqualTo("en"));
+            Assert.That(index.Find("hello").Count, Is.EqualTo(2));
+            var stringField = new ChannelEntrySearch(config, config.MainChannelId, LocalizationEntryKind.Text, null, config.Sets[0].Id);
+            Assert.That(stringField.Find("hello").Single().Entry.Id, Is.EqualTo(entry));
+            Assert.That(stringField.Find(fromOtherSet), Is.Empty);
+            Assert.That(index.Find(Guid.Parse(fromOtherSet).ToString("D").ToUpperInvariant()).Single().Entry.Id, Is.EqualTo(fromOtherSet));
+        }
+
+        [Test] public void SourceFailureIsVisibleAndMetadataSearchStillWorks()
+        {
+            File.WriteAllText(PathFor("ru"), "{invalid");
+            Open();
+            Assert.That(Search("unrelated").itemsSource.Count, Is.Zero);
+            Assert.That(Field<Label>("entrySearchStatus").text, Does.Contain("Cannot read"));
+            Assert.That(Search("hello").itemsSource.Count, Is.EqualTo(1));
+        }
+
+        private sealed class CountingReader : ILocalizationEditorTextReader
+        {
+            internal int Reads;
+            internal string Value = "こんにちは";
+            public LocalizationEditorTextSource Read(LocalizationSourceReference source)
+            {
+                Reads++;
+                return new LocalizationEditorTextSource(new Dictionary<string, string> { ["hello"] =
+                    source.Address.Contains("/ru/") ? Value : "más" });
+            }
+        }
+
         [UnityTest] public IEnumerator ThousandsOfEntriesUseVirtualizedRowsAndSearchOnlyChangesEditorSelection()
         {
             for (int i = 0; i < 2500; i++) config.Sets[0].AddEntry("key_" + i.ToString("D4")); SaveConfig(); Open();

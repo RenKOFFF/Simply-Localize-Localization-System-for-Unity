@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 71c1514a6bd24e1e882cebbe1904ce04, type: 3}
   m_Name: SLTest_Font
   m_EditorClassIdentifier:
-  m_Version:
+  m_Version: 1.1.0
   m_FaceInfo:
     m_FaceIndex: 0
     m_FamilyName:
@@ -35,7 +35,7 @@ MonoBehaviour:
     m_StrikethroughOffset: 0
     m_StrikethroughThickness: 0
     m_TabWidth: 0
-  m_Material: {fileID: 2100000, guid: 6ad32d64d88bea642a17f3117cc7e626, type: 2}
+  material: {fileID: 2100000, guid: 6ad32d64d88bea642a17f3117cc7e626, type: 2}
   m_SourceFontFileGUID:
   m_CreationSettings:
     sourceFontFileName:
