@@ -123,14 +123,31 @@ namespace SimplyLocalize.Tests
             Assert.That(Field<VisualElement>("newKeyTable").style.display.value, Is.EqualTo(DisplayStyle.None));
         }
 
+        [Test] public void SameNamedSingleTableUsesOneLibraryRowWithBothLanguageRoutes()
+        {
+            var set = config.AddSet("Gameplay");
+            config.MainChannel.IncludeSet(set.Id);
+            foreach (string code in new[] { "en", "ru" })
+                set.SetSources(code, new[] { new LocalizationSourceReference("resources",
+                    "SimplyLocalize/Translations/" + code + "/Gameplay", LocalizationSourceKind.TextTable) });
+
+            var library = new TranslationTableLibrary(config, config.MainChannelId);
+            var scope = library.Scopes.Single(item => item.Path == "Gameplay");
+            Assert.That(library.Scopes.Any(item => item.Path == "Gameplay/Gameplay"), Is.False);
+            Assert.That(scope.Table.SetId, Is.EqualTo(set.Id));
+            Assert.That(scope.Table.Addresses.Keys, Is.EquivalentTo(new[] { "en", "ru" }));
+            Assert.That(scope.Tables, Is.EqualTo(new[] { scope.Table }));
+        }
+
         [Test] public void ClearingGlobalSearchRestoresChapterAndParkedDrafts()
         {
             string chapterId = AddChapterTables();
             Open();
             var library = Field<TranslationLibraryView>("translationLibrary");
-            var tables = Field<ListView>("libraryTables");
-            tables.selectedIndex = tables.itemsSource.IndexOf(library.Library.Scopes.Single(s => s.Path == "Story" && s.Table == null));
-            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.EqualTo(1));
+            Field<PopupField<TranslationTableLibrary.Scope>>("libraryScope").value = library.Library.Scopes.Single(s => s.Path == "Story" && s.Table == null);
+            var keys = Field<ListView>("textEntries");
+            Assert.That(keys.itemsSource.Count, Is.EqualTo(2), "The table shows the gate folder and its selected key.");
+            Assert.That(keys.selectedIndex, Is.EqualTo(1));
             Assert.That(view.SelectedEntryId, Is.EqualTo(chapterId));
             Field<TextField>("translation_ru").value = "Draft in chapter";
             Search("Hello"); OpenFirstMatch();
@@ -163,7 +180,7 @@ namespace SimplyLocalize.Tests
             Open();
             library = Field<TranslationLibraryView>("translationLibrary");
             library.Pick(library.Library.Scopes.Single(s => s.Path == "Story/Chapter03"));
-            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.EqualTo(2));
+            Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.EqualTo(3), "The gate folder contains both keys.");
             Assert.That(File.ReadAllText(PathFor("ru").Replace("Common.json", "Story/Chapter03.json")), Does.Contain("Open the gate"));
         }
 
@@ -201,8 +218,7 @@ namespace SimplyLocalize.Tests
             var story = library.Library.Scopes.Single(s => s.Path == "Story/Chapter03");
             Assert.That(story.Table.Addresses.Keys, Is.EquivalentTo(new[] { "en", "ru" }));
             Assert.That(archive.Table.Addresses.Keys, Is.EquivalentTo(new[] { "en" }));
-            library.SetNarrow(true);
-            Field<PopupField<TranslationTableLibrary.Scope>>("compactLibrary").value = archive;
+            Field<PopupField<TranslationTableLibrary.Scope>>("libraryScope").value = archive;
             Assert.That(Field<ListView>("textEntries").itemsSource.Count, Is.Zero);
             Field<TextField>("newTextKey").value = "archived";
             var add = Field<Button>("addTextKey");

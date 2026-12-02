@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1] — 2026-12-02
+
+- Select a table or folder in Translations and keep the nested key tree. A table with the same name as its set appears once.
+- Browse recognized calls in C# Usages and search by key, method or file. While renaming a key, find calls by its saved name and return to the draft. Custom methods can specify the key argument, for example `Bind:2`.
+- Coverage checks scripts automatically and shows unavailable keys first when it finds any. Both views share the scan. Rescan reads the scripts again.
+- The runtime API and saved data format are unchanged.
+
 ## [2.2.0] — 2026-12-01
 
 - Find a text entry by its translation, key or ID across the channel. Browse JSON tables by folder, edit several entries and save the drafts together. Tab moves between languages.

@@ -64,9 +64,10 @@ namespace SimplyLocalize.Editor.Data
                 for (int i = 0; i < local.Count; i++)
                 {
                     var t = local[i];
-                    t.Path = (sets.Count > 1 ? set.Name + "/" : "") +
-                        (t.Provider == LocalizationSourceReference.ResourcesProvider ? "" : t.Provider + "/") +
+                    string path = (t.Provider == LocalizationSourceReference.ResourcesProvider ? "" : t.Provider + "/") +
                         string.Join("/", paths[i].Skip(prefix));
+                    bool sameName = local.Count == 1 && path == set.Name && sets.Count(s => s.Name == set.Name) == 1;
+                    t.Path = sets.Count > 1 && !sameName ? set.Name + "/" + path : path;
                 }
             }
 

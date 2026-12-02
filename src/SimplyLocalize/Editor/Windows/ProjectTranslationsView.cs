@@ -86,7 +86,7 @@ namespace SimplyLocalize.Editor.Windows
             this.channelId = channelId ?? config.MainChannelId;
             this.setId = setId ?? config.Channels.Single(c => c.Id == this.channelId).DefaultSetId;
             this.changed = changed; this.reader = reader;
-            name = "projectTranslations"; style.flexGrow = 1;
+            name = "projectTranslations"; style.flexGrow = 1; style.minHeight = 0;
             RegisterCallback<AttachToPanelEvent>(_ => LocalizationProjectUndo.Changed += OnHistory);
             RegisterCallback<DetachFromPanelEvent>(_ => { LocalizationProjectUndo.Changed -= OnHistory; Dispose(); });
             RegisterCallback<KeyDownEvent>(e =>
@@ -99,20 +99,14 @@ namespace SimplyLocalize.Editor.Windows
         private void Build()
         {
             var toolbar = new Toolbar();
+            toolbar.style.flexShrink = 0;
+            library = new TranslationLibraryView();
+            toolbar.Add(library);
+            toolbar.Add(new VisualElement { style = { flexGrow = 1 } });
             toolbar.Add(new ToolbarButton(() => { if (CanLeave()) Reload(); }) { text = "Reload from disk", name = "reloadText" }); Add(toolbar);
             message = new HelpBox("", HelpBoxMessageType.Error) { name = "textMessage" }; message.style.display = DisplayStyle.None; Add(message);
-            var workspace = new VisualElement { style = { flexDirection = FlexDirection.Row, flexGrow = 1, minHeight = 0 } };
-            Add(workspace);
-            library = new TranslationLibraryView();
-            workspace.Add(library);
-            workspace.RegisterCallback<GeometryChangedEvent>(e =>
-            {
-                bool narrow = e.newRect.width < 780;
-                workspace.style.flexDirection = narrow ? FlexDirection.Column : FlexDirection.Row;
-                library.SetNarrow(narrow);
-            });
             var split = new TwoPaneSplitView(0, 285, TwoPaneSplitViewOrientation.Horizontal);
-            split.style.flexGrow = 1; split.style.minWidth = 0; workspace.Add(split);
+            split.style.flexGrow = 1; split.style.minWidth = 0; split.style.minHeight = 0; Add(split);
             var left = new VisualElement { style = { minWidth = 180 } };
             browser = new EntrySearchView(config, channelId, LocalizationEntryKind.Text, reader, OpenResult, trackSources: true);
             browser.DraftKey = e => e.Id == selected && edit != null ? pendingKey : parked.TryGetValue(e.Id, out var draft) ? draft.Key : null;
@@ -123,7 +117,7 @@ namespace SimplyLocalize.Editor.Windows
                 var cell = draft.Values.FirstOrDefault(v => v.Language == language);
                 return cell == null ? saved : cell.Removed ? null : cell.Text;
             };
-            listHeading = LanguagePickerStyle.Heading("All translations");
+            listHeading = LanguagePickerStyle.Heading("Keys");
             left.Add(listHeading); left.Add(browser);
             browser.SearchToggled = SearchToggled;
             library.Changed += ChangeScope;
@@ -139,7 +133,7 @@ namespace SimplyLocalize.Editor.Windows
         private void UpdateLibraryControls()
         {
             var scope = library.Scope;
-            listHeading.text = browser.Searching ? "Results · all tables" : scope?.Path ?? "All translations";
+            listHeading.text = browser.Searching ? "Results · all tables" : "Keys";
             var tables = scope?.Tables ?? library.Library.Tables.Where(t => t.SetId == setId).ToList();
             var previous = newTable.value;
             newTable.choices = new TranslationTableLibrary.Table[] { null }.Concat(tables).ToList();
@@ -164,6 +158,7 @@ namespace SimplyLocalize.Editor.Windows
             {
                 foreach (string code in destinations.Keys.Where(c => !values.ContainsKey(c)).ToArray()) destinations.Remove(code);
                 BuildDetails();
+                browser.Select(selected, reveal: true);
             }
             else OpenResult(first.SetId, first.Id, null);
         }
@@ -258,7 +253,7 @@ namespace SimplyLocalize.Editor.Windows
                 if (!data.Entries.ContainsKey(entryId)) throw new ArgumentException("This text entry no longer belongs to the selected set.");
                 pendingKey = data.Entries[entryId];
                 originalDescription = pendingDescription = edit != null ? edit.GetDescription(entryId) : LocalizationProjectNotes.Load(config).TryGetValue(entryId, out var note) ? note : "";
-                ShowError(null); BuildDetails(); browser.Select(selected);
+                ShowError(null); BuildDetails(); browser.Select(selected, reveal: true);
             }
             catch (Exception failure) { CloseEdit(); selected = null; details.Clear(); ShowError(failure.Message); }
         }
@@ -289,8 +284,8 @@ namespace SimplyLocalize.Editor.Windows
             details.Clear();
             translationFields.Clear(); translationHints.Clear();
             var key = new TextField("Key") { name = "entryKey", value = pendingKey }; key.SetEnabled(edit != null);
-            key.RegisterValueChangedCallback(e => { pendingKey = e.newValue; UpdateSave(); }); details.Add(key);
-            LocalizationCodeSearchWindow.AttachToKey(key, details, config, selected, data.Entries[selected]);
+            key.RegisterValueChangedCallback(e => { pendingKey = e.newValue; UpdateSave(); });
+            LocalizationCodeSearchView.AddKeyRow(details, key, config, selected, data.Entries[selected]);
             key.AddManipulator(new ContextualMenuManipulator(e => e.menu.AppendAction("Copy entry ID", _ => EditorGUIUtility.systemCopyBuffer = selected)));
             var description = new TextField("Translator note") { name = "entryDescription", value = pendingDescription, multiline = true }; description.SetEnabled(edit != null);
             description.RegisterValueChangedCallback(e => { if (edit == null) return; pendingDescription = e.newValue; UpdateSave(); }); details.Add(description);

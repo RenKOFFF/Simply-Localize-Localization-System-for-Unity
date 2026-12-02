@@ -10,6 +10,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using Text = UnityEngine.UI.Text;
 using UnityEngine.UIElements;
@@ -70,6 +71,30 @@ namespace SimplyLocalize.Tests
             var button = Field<Button>(name); Assert.That(button, Is.Not.Null, name);
             using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit);
         }
+
+        [UnityTest] public IEnumerator CodeUsagesOpensProjectWideAndRenameFiltersTheSameView()
+        {
+            Assert.That(window.ShowTab(0), Is.True);
+            View<ProjectTranslationsView>().SelectEntry(entry);
+            Field<TextField>("entryKey").value = "rename-draft";
+            Click("openCodeUsages");
+            Assert.That(View<LocalizationCodeSearchView>().style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(Field<ToolbarSearchField>("codeQuery").value, Is.Empty);
+            Assert.That(Field<DropdownField>("codeFilter").value, Is.EqualTo("All calls"));
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (!Field<Button>("scanScripts").enabledSelf && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.That(Field<Button>("scanScripts").enabledSelf, Is.True);
+            Click("closeCodeReferences");
+            Click("findCodeUsages");
+            Assert.That(View<LocalizationCodeSearchView>().style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(Field<ToolbarSearchField>("codeQuery").value, Is.EqualTo("hello"));
+            Click("closeCodeReferences");
+            Assert.That(Field<TextField>("entryKey").value, Is.EqualTo("rename-draft"));
+            Assert.That(window.hasUnsavedChanges, Is.True);
+            Assert.That(View<LocalizationCodeSearchView>().style.display.value, Is.EqualTo(DisplayStyle.None));
+        }
+
         [UnityTest] public IEnumerator ShortAndNormalWindowsKeepToolsControlsReadableAndReachable()
         {
             foreach (var size in new[] { new Vector2(700, 400), new Vector2(1100, 780) })
@@ -85,7 +110,7 @@ namespace SimplyLocalize.Tests
                     Assert.That(status.worldBound.height, Is.GreaterThanOrEqualTo(24));
                     Assert.That(Field<VisualElement>("coverageRows").worldBound.yMin, Is.GreaterThanOrEqualTo(status.worldBound.yMax - 1));
                 }
-                var buttons = tab == 4 ? new[] { "refreshCoverage" } : tab == 5 ? new[] { "autoScan", "autoPreview", "autoApply", "autoCancel" }
+                var buttons = tab == 4 ? new[] { "refreshCoverage", "checkCodeKeys" } : tab == 5 ? new[] { "autoScan", "autoPreview", "autoApply", "autoCancel" }
                     : new[] { "csvExport", "csvImport", "csvApply", "csvCancel" };
                 foreach (string name in buttons)
                 {
@@ -97,6 +122,35 @@ namespace SimplyLocalize.Tests
                 }
             }
             Assert.That(window.HasPendingChanges, Is.False);
+        }
+
+        [UnityTest] public IEnumerator CheckingCodeKeepsTheCoveragePageOpen()
+        {
+            Assert.That(window.ShowTab(4), Is.True);
+            var coverage = View<ProjectCoverageView>();
+            var checks = coverage.Q<LocalizationCodeSearchView>("coverageCodeChecks");
+            var filter = checks.Q<DropdownField>("codeFilter");
+            var check = checks.Q<Button>("checkCodeKeys");
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (!check.enabledSelf && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.That(check.enabledSelf, Is.True);
+            Assert.That(checks.Q<Label>("codeScanStatus").text, Does.Contain("scripts read"));
+            var session = (CodeScanSession)typeof(LocalizationEditorWindow).GetField("codeSession", Private).GetValue(window);
+            var report = session.Report;
+            Assert.That(filter.value, Is.EqualTo(report.Missing > 0 ? "Unavailable keys" : "All calls"));
+            filter.value = "Dynamic calls";
+            checks.Q<ToolbarSearchField>("codeQuery").value = "test";
+            Assert.That(session.Report, Is.SameAs(report));
+            Click("openCodeUsages");
+            var usages = Field<VisualElement>("codeReferences");
+            Assert.That(usages.Q<DropdownField>("codeFilter").value, Is.EqualTo("All calls"));
+            Assert.That(usages.Q<ToolbarSearchField>("codeQuery").value, Is.Empty);
+            Click("closeCodeReferences");
+            Assert.That(filter.value, Is.EqualTo("Dynamic calls"));
+            Assert.That(checks.Q<ToolbarSearchField>("codeQuery").value, Is.EqualTo("test"));
+            Assert.That(View<ProjectCoverageView>(), Is.SameAs(coverage));
+            Assert.That(Field<VisualElement>("tabContent").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(Field<VisualElement>("codeReferences").style.display.value, Is.EqualTo(DisplayStyle.None));
         }
 
         [TestCase("tab")][TestCase("context")][TestCase("config")][TestCase("refresh")]

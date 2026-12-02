@@ -22,13 +22,21 @@ namespace SimplyLocalize.Editor.Windows
         private readonly Label issuesTitle;
         private readonly Foldout breakdown;
         private readonly Button saveDrafts;
+        private readonly CodeScanSession codeSession;
+        private readonly bool ownsSession;
         internal event Action SaveDrafts;
         private List<CoverageWarning> issues = new();
         internal event Action<CoverageWarning> OpenIssue;
         public CoverageReport Report { get; private set; }
         public ProjectCoverageView(LocalizationProjectConfig config, string channelId = null, string setId = null,
             ILocalizationEditorTextReader textReader = null, ILocalizationEditorAssetReader assetReader = null, LocalizationPluralRules pluralRules = null)
+            : this(null, config, channelId, setId, textReader, assetReader, pluralRules) { }
+
+        internal ProjectCoverageView(CodeScanSession session, LocalizationProjectConfig config, string channelId, string setId,
+            ILocalizationEditorTextReader textReader, ILocalizationEditorAssetReader assetReader, LocalizationPluralRules pluralRules = null)
         {
+            ownsSession = session == null;
+            codeSession = session ?? new CodeScanSession(config);
             this.config = config; this.channelId = channelId; this.setId = setId; this.textReader = textReader; this.assetReader = assetReader; this.pluralRules = pluralRules;
             name = "projectCoverage"; style.flexGrow = 1; style.paddingLeft = style.paddingRight = 16; style.paddingTop = 12;
             var toolbar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
@@ -36,8 +44,6 @@ namespace SimplyLocalize.Editor.Windows
             language = new DropdownField(new List<string> { "All languages" }, 0) { name = "coverageLanguage" };
             content.RegisterValueChangedCallback(_ => Render()); language.RegisterValueChangedCallback(_ => Render());
             toolbar.Add(content); toolbar.Add(language);
-            toolbar.Add(new Button(() => LocalizationCodeSearchWindow.Open(config)) { name = "checkCodeKeys", text = "Check keys in C#",
-                tooltip = "Check literal calls in game scripts against the saved project keys." });
             toolbar.Add(new Button(Reload) { text = "Check saved data", name = "refreshCoverage" });
             saveDrafts = new Button(() => SaveDrafts?.Invoke()) { name = "saveCoverageDrafts" };
             LanguagePickerStyle.Primary(saveDrafts); SetPendingDraftCount(0); toolbar.Add(saveDrafts); Add(toolbar);
@@ -48,6 +54,7 @@ namespace SimplyLocalize.Editor.Windows
                 selectionType = SelectionType.None, fixedItemHeight = 36, makeItem = MakeIssue, bindItem = BindIssue };
             Add(warnings);
             breakdown = new Foldout { text = "By language", value = false }; Add(breakdown);
+            Add(new LocalizationCodeSearchView(codeSession) { style = { marginTop = 20 } });
             foreach (var child in contentContainer.Children()) child.style.flexShrink = 0;
             RegisterCallback<AttachToPanelEvent>(_ => LocalizationProjectUndo.Changed += Reload);
             RegisterCallback<DetachFromPanelEvent>(_ => Dispose()); Reload();
@@ -60,6 +67,7 @@ namespace SimplyLocalize.Editor.Windows
 
         public void Reload()
         {
+            if (panel != null) { codeSession.Invalidate(); codeSession.EnsureCurrent(); }
             Report = ProjectCoverageAnalyzer.Analyze(config, channelId, setId, textReader, assetReader, pluralRules);
             var choices = new List<string> { "All languages" };
             choices.AddRange(Report.TextCoverage.Concat(Report.AssetCoverage).Select(row => row.LanguageCode).Distinct());
@@ -89,6 +97,7 @@ namespace SimplyLocalize.Editor.Windows
                 .OrderByDescending(w => w.Level).ThenByDescending(w => w.Unavailable)
                 .ThenBy(w => w.Key, StringComparer.Ordinal).ThenBy(w => w.LanguageCode, StringComparer.Ordinal).ToList();
             issuesTitle.text = issues.Count == 0 ? "No issues" : "Issues (" + issues.Count + ")";
+            warnings.style.display = issues.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
             warnings.itemsSource = issues;
             warnings.style.height = Math.Min(280, issues.Count * 56);
             warnings.Rebuild();
@@ -133,6 +142,10 @@ namespace SimplyLocalize.Editor.Windows
             badge.text = issue.LanguageCode; badge.style.display = issue.LanguageCode == null ? DisplayStyle.None : DisplayStyle.Flex;
             row.Q<Button>().style.display = issue.EntryId != null && OpenIssue != null ? DisplayStyle.Flex : DisplayStyle.None;
         }
-        public void Dispose() => LocalizationProjectUndo.Changed -= Reload;
+        public void Dispose()
+        {
+            LocalizationProjectUndo.Changed -= Reload;
+            if (ownsSession) codeSession.Cancel();
+        }
     }
 }

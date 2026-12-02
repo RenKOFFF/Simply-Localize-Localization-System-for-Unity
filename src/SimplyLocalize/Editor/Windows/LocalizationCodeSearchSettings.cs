@@ -17,8 +17,9 @@ namespace SimplyLocalize.Editor.Windows
             var names = input.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(s => s.Trim()).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
             foreach (string name in names)
-                if (!Regex.IsMatch(name, @"^[_\p{L}][_\p{L}\p{Nd}]*(\.[_\p{L}][_\p{L}\p{Nd}]*)+$"))
-                    throw new ArgumentException("Enter a qualified method name, e.g. GameText.Get: " + name);
+                if (!Regex.IsMatch(name, @"^[_\p{L}][_\p{L}\p{Nd}]*(\.[_\p{L}][_\p{L}\p{Nd}]*)*(:[1-9][0-9]*)?$") ||
+                    (name.Contains(":") && !int.TryParse(name.Substring(name.IndexOf(':') + 1), out _)))
+                    throw new ArgumentException("Enter a method name, optionally followed by its key argument, e.g. GameText.Get or Bind:2. Invalid method: " + name);
             return names;
         }
 

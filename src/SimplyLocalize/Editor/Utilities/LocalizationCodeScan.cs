@@ -23,16 +23,15 @@ namespace SimplyLocalize.Editor.Utilities
         {
             private readonly Dictionary<string, LocalizationEntryKind> main = new(StringComparer.Ordinal);
             private readonly HashSet<string> all = new(StringComparer.Ordinal);
-            internal readonly string DefaultSet;
 
             internal Catalog(LocalizationProjectConfig config)
             {
-                DefaultSet = config.MainChannel.DefaultSetId;
+                string defaultSet = config.MainChannel.DefaultSetId;
                 foreach (var set in config.Sets)
                     foreach (var entry in set.Entries)
                     {
                         all.Add(entry.Key);
-                        if (set.Id == DefaultSet) main[entry.Key] = entry.Kind;
+                        if (set.Id == defaultSet) main[entry.Key] = entry.Kind;
                     }
             }
 
@@ -42,22 +41,25 @@ namespace SimplyLocalize.Editor.Utilities
 
         internal sealed class Report
         {
-            internal int Files, Calls, Dynamic;
+            internal int Files, Calls, Dynamic, Missing;
             internal readonly List<Hit> Hits = new();
         }
 
-        internal static Report Run(IEnumerable<string> paths, Catalog catalog, IEnumerable<string> wrappers,
-            string key = null, string setId = null, LocalizationEntryKind? entryKind = null, CancellationToken token = default)
+        internal static Report Run(IEnumerable<string> paths, Catalog catalog, IEnumerable<string> wrappers, CancellationToken token = default)
         {
-            var methods = new Dictionary<string, LocalizationEntryKind?>(StringComparer.Ordinal);
+            var methods = new Dictionary<string, (LocalizationEntryKind? Kind, int Position)>(StringComparer.Ordinal);
             foreach (string prefix in new[] { "Localization.", "SimplyLocalize.Localization." })
             {
-                methods[prefix + "Get"] = methods[prefix + "HasKey"] = LocalizationEntryKind.Text;
-                methods[prefix + "GetAsset"] = LocalizationEntryKind.Asset;
+                methods[prefix + "Get"] = methods[prefix + "HasKey"] = (LocalizationEntryKind.Text, 1);
+                methods[prefix + "GetAsset"] = (LocalizationEntryKind.Asset, 1);
             }
             foreach (string wrapper in wrappers)
-                if (!methods.ContainsKey(wrapper)) methods.Add(wrapper, null);
-            var receivers = new HashSet<string>(methods.Keys.Select(m => m.Substring(0, m.IndexOf('.'))), StringComparer.Ordinal);
+            {
+                int colon = wrapper.IndexOf(':');
+                string name = colon < 0 ? wrapper : wrapper.Substring(0, colon);
+                if (!methods.ContainsKey(name)) methods.Add(name, (null, colon < 0 ? 1 : int.Parse(wrapper.Substring(colon + 1))));
+            }
+            var receivers = new HashSet<string>(methods.Keys.Select(m => m.Split('.')[0]), StringComparer.Ordinal);
             var report = new Report();
             foreach (string path in paths)
             {
@@ -71,15 +73,15 @@ namespace SimplyLocalize.Editor.Utilities
                 }
                 report.Files++;
                 var tokens = new Lexer(source).Read();
-                for (int i = 0; i + 3 < tokens.Count; i++)
+                for (int i = 0; i + 2 < tokens.Count; i++)
                 {
-                    if (!tokens[i].Identifier || !receivers.Contains(tokens[i].Value) || tokens[i + 1].Value != ".") continue;
+                    if (!tokens[i].Identifier || !receivers.Contains(tokens[i].Value)) continue;
                     if (i > 0 && tokens[i - 1].Value == ".") continue;
                     if (i >= 3 && tokens[i - 1].Value == ":" && tokens[i - 2].Value == ":" && tokens[i - 3].Value != "global") continue;
                     int end = i;
                     while (end + 2 < tokens.Count && tokens[end + 1].Value == "." && tokens[end + 2].Identifier) end += 2;
                     string method = string.Concat(tokens.GetRange(i, end - i + 1).Select(t => t.Value));
-                    if (!methods.TryGetValue(method, out var kind)) continue;
+                    if (!methods.TryGetValue(method, out var lookup)) continue;
                     int open = end + 1;
                     if (open < tokens.Count && tokens[open].Value == "<")
                     {
@@ -92,24 +94,60 @@ namespace SimplyLocalize.Editor.Utilities
                     }
                     if (open + 1 >= tokens.Count || tokens[open].Value != "(" || tokens[open + 1].Value == ")") continue;
                     int arg = open + 1;
-                    if (arg + 1 < tokens.Count && tokens[arg + 1].Value == ":")
-                        arg = NamedKey(tokens, arg);
+                    if (lookup.Position > 1 || !method.Contains("."))
+                    {
+                        arg = PositionalArgument(tokens, open, lookup.Position, out int close);
+                        if (close + 1 < tokens.Count && (tokens[close + 1].Value == "{" || tokens[close + 1].Value == "where"
+                            || (tokens[close + 1].Value == "=" && close + 2 < tokens.Count && tokens[close + 2].Value == ">"))) continue;
+                    }
+                    bool namedArgument = arg + 1 < tokens.Count && tokens[arg + 1].Value == ":";
+                    if (namedArgument || (open + 2 < tokens.Count && tokens[open + 2].Value == ":"))
+                    {
+                        int namedKey = NamedKey(tokens, open + 1);
+                        if (namedKey < tokens.Count || namedArgument) arg = namedKey;
+                    }
                     bool literal = arg + 1 < tokens.Count && tokens[arg].Literal &&
                         (tokens[arg + 1].Value == "," || tokens[arg + 1].Value == ")");
                     report.Calls++;
-                    bool applicable = !kind.HasValue || (setId == catalog.DefaultSet && kind == entryKind);
-                    if (!literal)
-                    {
-                        if (key == null || applicable) report.Dynamic++;
-                        if (key != null) continue;
-                    }
+                    if (!literal) report.Dynamic++;
                     string value = literal ? tokens[arg].Value : null;
-                    var state = !literal ? Status.Dynamic : catalog.Contains(value, kind) ? Status.Found : Status.Missing;
-                    if (key == null ? state == Status.Found : !applicable || key != value) continue;
+                    var state = !literal ? Status.Dynamic : catalog.Contains(value, lookup.Kind) ? Status.Found : Status.Missing;
+                    if (state == Status.Missing) report.Missing++;
                     report.Hits.Add(new Hit { File = path, Line = tokens[i].Line, Method = method, Key = value, State = state });
                 }
             }
             return report;
+        }
+
+        private static int PositionalArgument(List<Token> tokens, int open, int position, out int close)
+        {
+            int depth = 0, index = 1, argument = position == 1 ? open + 1 : tokens.Count;
+            for (close = open + 1; close < tokens.Count; close++)
+            {
+                var token = tokens[close];
+                if (token.Literal) continue;
+                if (depth == 0)
+                {
+                    if (token.Value == ")") break;
+                    if (token.Value == "," && ++index == position) argument = close + 1;
+                    if (token.Value == "<" && close > open && tokens[close - 1].Identifier)
+                    {
+                        int end = close + 1;
+                        while (end < tokens.Count && (tokens[end].Identifier || ".,<[]>?".Contains(tokens[end].Value ?? "\0")))
+                        {
+                            if (tokens[end].Value == ">" && end + 1 < tokens.Count && "(.[],)".Contains(tokens[end + 1].Value ?? "\0"))
+                            {
+                                close = end;
+                                break;
+                            }
+                            end++;
+                        }
+                    }
+                }
+                if (token.Value == "(" || token.Value == "[" || token.Value == "{") depth++;
+                else if (token.Value == ")" || token.Value == "]" || token.Value == "}") depth--;
+            }
+            return argument;
         }
 
         private static int NamedKey(List<Token> tokens, int start)

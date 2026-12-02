@@ -23,6 +23,9 @@ namespace SimplyLocalize.Editor.Windows
         private HelpBox windowMessage;
         private ProjectTranslationsView textView;
         private ProjectAssetsView assetView;
+        private LocalizationCodeSearchView codeSearch;
+        private CodeScanSession codeSession;
+        private bool showingCodeSearch;
         private ProjectAppearanceView appearanceView;
         private ProjectAutoLocalizeView autoView;
         private ProjectToolsView toolsView;
@@ -41,6 +44,31 @@ namespace SimplyLocalize.Editor.Windows
         [MenuItem("Window/Simply Localize/Localization Editor", priority = 100)]
         public static void Open() => GetWindow<LocalizationEditorWindow>().Show();
         public static void OpenConfig(LocalizationProjectConfig config) { var window = GetWindow<LocalizationEditorWindow>(); window.TrySelectConfig(config); window.Show(); }
+        internal static void ShowCodeUsages(LocalizationProjectConfig config, string entryId)
+        {
+            var window = Resources.FindObjectsOfTypeAll<LocalizationEditorWindow>().FirstOrDefault(w => w.ProjectConfig == config)
+                ?? GetWindow<LocalizationEditorWindow>();
+            if (window.TrySelectConfig(config)) window.OpenCodeSearch(entryId);
+        }
+        private void OpenCodeSearch(string entryId = null)
+        {
+            if (_config == null || codeSearch == null) return;
+            string key = entryId == null ? null : _config.Sets.SelectMany(set => set.Entries).FirstOrDefault(entry => entry.Id == entryId)?.Key;
+            SetCodeSearchVisible(true);
+            codeSearch.Show(key);
+        }
+        private void SetCodeSearchVisible(bool visible)
+        {
+            if (showingCodeSearch && !visible && _activeTabIndex == 4) codeSession?.EnsureCurrent();
+            showingCodeSearch = visible;
+            if (codeSearch == null) return;
+            int active = visible ? _tabBar.childCount - 1 : _activeTabIndex;
+            for (int i = 0; i < _tabBar.childCount; i++)
+                _tabBar[i].style.borderBottomColor = i == active ? new Color(0.2f, 0.5f, 0.9f) : Color.clear;
+            codeSearch.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+            if (_tabContent != null) _tabContent.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
+            if (scopeBar != null) scopeBar.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
+        }
         private void AssignConfig(LocalizationProjectConfig config) => TrySelectConfig(config);
         public bool TrySelectConfig(LocalizationProjectConfig config)
         {
@@ -49,6 +77,10 @@ namespace SimplyLocalize.Editor.Windows
             if (config != null) config.ValidateOrThrow();
             CaptureAuxiliaryState(); ClearAuxiliaryDrafts();
             if (config == null) _activeTabIndex = 0;
+            codeSession?.Cancel();
+            codeSession = null;
+            codeSearch = null;
+            showingCodeSearch = false;
             _config = config; selectionInitialized = true; channelId = config?.MainChannelId; setId = config?.MainChannel.DefaultSetId;
             selectedText = selectedAsset = appearanceLanguage = null;
             EditorProjectSelection.Select(config, channelId, setId); BuildUI(); return true;
@@ -67,6 +99,7 @@ namespace SimplyLocalize.Editor.Windows
         public bool ShowTab(int index)
         {
             if (index < 0 || index >= Builtins.Length + customTabs.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            SetCodeSearchVisible(false);
             if (_activeTabIndex == index && _tabContent?.childCount > 0) return true;
             if (index == 4 && textView != null)
             {
@@ -94,13 +127,18 @@ namespace SimplyLocalize.Editor.Windows
                 if (_config != null) { var context = EditorProjectSelection.Current; channelId = context.ChannelId; setId = context.SetId; }
             }
             AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
+            LocalizationProjectUndo.Changed += InvalidateCodeSearch;
+            EditorApplication.projectChanged += InvalidateCodeSearch;
             BuildUI();
         }
         private void BeforeReload() { CaptureWindowState(); reloading = true; DisposeView(); }
         private void OnDisable()
         {
             AssemblyReloadEvents.beforeAssemblyReload -= BeforeReload;
+            LocalizationProjectUndo.Changed -= InvalidateCodeSearch;
+            EditorApplication.projectChanged -= InvalidateCodeSearch;
             if (!reloading) CaptureWindowState();
+            codeSession?.Cancel();
             DisposeView();
         }
         private void OnDestroy() { DisposeView(); entryDraft?.Dispose(); entryDraft = null; }
@@ -162,8 +200,10 @@ namespace SimplyLocalize.Editor.Windows
             if (recoveryVisible && !building) BuildUI();
         }
         private void UpdateUnsaved() { hasUnsavedChanges = HasPendingChanges; }
+        private void InvalidateCodeSearch() => codeSession?.Invalidate();
         private void Changed()
         {
+            InvalidateCodeSearch();
             EditorProjectSelection.Invalidate(); CaptureSelection(); UpdateUnsaved();
             if (!building) { NormalizeContext(); BuildScope(); }
         }
@@ -189,6 +229,19 @@ namespace SimplyLocalize.Editor.Windows
             channelId = channel.Id;
             if (!channel.SetIds.Contains(setId)) setId = channel.DefaultSetId;
         }
+        private Button AddTabButton(string title, string name, Action open, bool enabled)
+        {
+            var button = new Button(open) { name = name, text = title };
+            button.SetEnabled(enabled);
+            button.style.backgroundColor = Color.clear;
+            button.style.borderBottomWidth = 2;
+            button.style.borderTopWidth = button.style.borderLeftWidth = button.style.borderRightWidth = 0;
+            button.style.paddingTop = button.style.paddingBottom = 8;
+            button.style.paddingLeft = button.style.paddingRight = 14;
+            _tabBar.Add(button);
+            return button;
+        }
+
         private void BuildUI()
         {
             building = true;
@@ -196,21 +249,25 @@ namespace SimplyLocalize.Editor.Windows
             {
                 DisposeView(); rootVisualElement.Clear(); windowMessage = null; _tabContent = null; rootVisualElement.style.flexGrow = 1;
                 NormalizeContext(); DiscoverCustomTabs();
-                scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap } }; rootVisualElement.Add(scopeBar); BuildScope();
-                _tabBar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, paddingLeft = 8 } }; rootVisualElement.Add(_tabBar);
+                scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap, flexShrink = 0 } }; rootVisualElement.Add(scopeBar); BuildScope();
+                _tabBar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, paddingLeft = 8, flexShrink = 0 } }; rootVisualElement.Add(_tabBar);
                 _activeTabIndex = Mathf.Clamp(_activeTabIndex, 0, Builtins.Length + customTabs.Count - 1);
                 var names = Builtins.Concat(customTabs.Select(t => t.name)).ToArray();
                 for (int i = 0; i < names.Length; i++)
                 {
-                    int index = i; var button = new Button(() => ShowTab(index)) { name = "tab" + names[i].Replace(" ", ""), text = names[i] };
-                    button.SetEnabled(_config != null || i == 8); button.style.backgroundColor = Color.clear; button.style.borderBottomWidth = 2;
-                    button.style.borderTopWidth = button.style.borderLeftWidth = button.style.borderRightWidth = 0;
-                    button.style.borderBottomColor = i == _activeTabIndex ? new Color(0.2f, 0.5f, 0.9f) : Color.clear;
-                    button.style.paddingTop = button.style.paddingBottom = 8; button.style.paddingLeft = button.style.paddingRight = 14; _tabBar.Add(button);
+                    int index = i;
+                    AddTabButton(names[i], "tab" + names[i].Replace(" ", ""), () => ShowTab(index), _config != null || i == 8);
                 }
+                var usages = AddTabButton("C# Usages", "openCodeUsages", () => OpenCodeSearch(), _config != null);
+                usages.style.marginLeft = StyleKeyword.Auto;
+                usages.style.marginRight = 8;
                 windowMessage = new HelpBox("", HelpBoxMessageType.Error) { name = "windowMessage" }; windowMessage.style.display = DisplayStyle.None; rootVisualElement.Add(windowMessage);
                 _tabContent = new VisualElement { name = "tabContent", style = { flexGrow = 1, minHeight = 0 } }; rootVisualElement.Add(_tabContent);
+                codeSession ??= new CodeScanSession(_config);
+                codeSearch ??= new LocalizationCodeSearchView(codeSession, () => SetCodeSearchVisible(false));
+                rootVisualElement.Add(codeSearch);
                 BuildActiveView(); RestoreAuxiliaryState(); UpdateUnsaved();
+                SetCodeSearchVisible(showingCodeSearch && _config != null);
             }
             catch (Exception error)
             {
@@ -276,7 +333,7 @@ namespace SimplyLocalize.Editor.Windows
                 case 2: view = new ProjectLanguagesView(_config, this, channelId, Changed, EditAppearance); break;
                 case 3: appearanceView = new ProjectAppearanceView(_config, appearanceLanguage, Changed, LocalizationEditorReaders.ReadAppearance); appearanceView.DraftChanged += UpdateUnsaved; view = appearanceView; break;
                 case 4:
-                    var coverage = new ProjectCoverageView(_config, channelId, setId, LocalizationEditorReaders.Text, LocalizationEditorReaders.Assets);
+                    var coverage = new ProjectCoverageView(codeSession, _config, channelId, setId, LocalizationEditorReaders.Text, LocalizationEditorReaders.Assets);
                     coverage.OpenIssue += OpenCoverageIssue;
                     coverage.SetPendingDraftCount(parkedText.Count);
                     coverage.SaveDrafts += () => SavePendingChanges(); view = coverage; break;

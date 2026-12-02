@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.2.0**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.2.1**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.2.0"
+    "com.renkoff.simply-localize": "2.2.1"
   }
 }
 ```
@@ -81,7 +81,7 @@ Setup starts with Main/Common. Add independent or FollowMain channels only when 
 
 ### Translations Tab
 
-With several connected text tables, choose a folder or file in **Library**. Search still covers the whole channel. Clear the query to return to the selected table. Adding a key there registers it with an empty value in that table's default language file (or its first available language). Matching Resources paths such as `en/Story/Chapter03` and `ru/Story/Chapter03` appear as one table. Existing translations keep their original files.
+With several connected text tables, use the **Table** selector above the key list to browse a folder or table. Search still covers the whole channel. Clear the query to return to the selected table. Adding a key there registers it with an empty value in that table's default language file (or its first available language). Matching Resources paths such as `en/Story/Chapter03` and `ru/Story/Chapter03` appear as one table. Existing translations keep their original files.
 
 Choose an entry in the searchable, virtualized list, then edit its language values and
 description in the detail pane. Direct values and fallback results are shown separately.
@@ -122,9 +122,9 @@ Unregistered keys are reported separately; failed or malformed sources make the 
 incomplete. Asset presence alone does not prove compatibility with every component type.
 The check does not change runtime state.
 
-**Check keys in C#** scans game scripts under Assets for the current build target. Click a result to open the file at the call. Built-in checks cover `Localization.Get`, `HasKey` and `GetAsset<T>` in Main's default set. Add methods such as `GameText.Get` under **Custom lookup methods** and scan to save. For wrappers, the first argument is the key and any set can match.
+**C# Usages** scans game scripts under Assets for the current build target and lists recognized calls. Filter the results by key, method, or file. Click a result to open the call site. **Coverage** checks C# automatically when opened. It selects **Unavailable keys** if any literal key is missing from the lookup set or has the wrong entry type. Otherwise it selects **All calls**. Both views share the scan and keep their own filters. **Rescan** reads the scripts again. Built-in checks cover `Localization.Get`, `HasKey` and `GetAsset<T>` in Main's default set. Under **Custom lookup methods**, enter `GameText.Get` for a first-argument key or `Bind:2` for a second-argument key, then rescan. Wrapper keys can match any set.
 
-Before saving a rename, click **Find usages in C#** to search for the saved key. The same action is in the key's context menu. This manual text search recognizes named calls and string literals. Calls through aliases or imported static methods may be missed. Computed keys appear separately. Conditional branches in the scanned files are included.
+Before saving a rename, click **Find usages in C#** to open the same list filtered by the saved key. The same action is in the key's context menu. Calls through aliases or imported static methods may be missed. Use the **Dynamic calls** filter to inspect computed keys. The scan includes conditional branches in the selected scripts.
 
 ### Auto Localize Tab
 

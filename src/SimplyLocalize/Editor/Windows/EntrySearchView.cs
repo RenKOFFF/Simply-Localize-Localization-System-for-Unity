@@ -107,11 +107,31 @@ namespace SimplyLocalize.Editor.Windows
         }
 
         internal void FocusSearch() => search.Focus();
-        internal void Select(string id)
+        internal void Select(string id, bool reveal = false)
         {
             selectedId = id;
             int i = id == null ? -1 : rows.FindIndex(r => r.Entry?.Id == id);
+            if (i < 0 && id != null && reveal && filter != null && !Searching && tree != null && ExpandTo(tree, TreePrefix, id))
+            {
+                Refresh();
+                return;
+            }
             list.SetSelectionWithoutNotify(i < 0 ? Array.Empty<int>() : new[] { i });
+        }
+
+        private string TreePrefix => filter == null ? "" : "table";
+
+        private bool ExpandTo(Folder folder, string path, string id)
+        {
+            if (folder.Entries.Any(entry => entry.Id == id)) return true;
+            foreach (var child in folder.Folders)
+            {
+                string childPath = path + "/" + child.Key;
+                if (!ExpandTo(child.Value, childPath, id)) continue;
+                expanded.Add(childPath);
+                return true;
+            }
+            return false;
         }
 
         internal void Invalidate()
@@ -139,7 +159,7 @@ namespace SimplyLocalize.Editor.Windows
             {
                 if (filter != null) index.LoadTranslations();
                 tree ??= BuildTree();
-                AddFolder(tree, "", 0);
+                AddFolder(tree, TreePrefix, 0);
             }
             else
                 foreach (var m in index.Find(term, DraftKey, DraftText))
@@ -156,19 +176,19 @@ namespace SimplyLocalize.Editor.Windows
         private Folder BuildTree()
         {
             var root = new Folder();
-            bool groupSets = index.Entries.Select(e => e.SetId).Distinct().Skip(1).Any();
-            foreach (var e in index.Entries.OrderBy(e => e.Key, StringComparer.Ordinal))
+            IReadOnlyList<ChannelEntrySearch.Entry> entries = filter == null ? index.Entries : index.Entries.Where(filter).ToArray();
+            bool groupSets = entries.Select(e => e.SetId).Distinct().Skip(1).Any();
+            foreach (var e in entries.OrderBy(e => e.Key, StringComparer.Ordinal))
             {
-                if (filter != null && !filter(e)) continue;
                 var folder = root;
                 void Descend(string part)
                 {
                     if (!folder.Folders.TryGetValue(part, out var child)) folder.Folders.Add(part, child = new Folder());
                     folder = child;
                 }
-                if (filter == null && groupSets) Descend(e.SetName);
+                if (groupSets) Descend(e.SetName);
                 var parts = e.Key.Split('/');
-                if (filter == null) for (int i = 0; i < parts.Length - 1; i++) Descend(parts[i]);
+                for (int i = 0; i < parts.Length - 1; i++) Descend(parts[i]);
                 folder.Entries.Add(e);
             }
             return root;
@@ -184,7 +204,7 @@ namespace SimplyLocalize.Editor.Windows
                 if (open) AddFolder(pair.Value, path, depth + 1);
             }
             foreach (var entry in node.Entries)
-                rows.Add(new Row { Entry = entry, Title = filter == null ? entry.Key.Substring(entry.Key.LastIndexOf('/') + 1) : entry.Key, Depth = depth });
+                rows.Add(new Row { Entry = entry, Title = entry.Key.Substring(entry.Key.LastIndexOf('/') + 1), Depth = depth });
         }
 
         private VisualElement MakeRow()
@@ -201,7 +221,7 @@ namespace SimplyLocalize.Editor.Windows
                 if (row.userData is int i && i >= 0 && i < rows.Count && rows[i].Entry != null)
                 {
                     string id = rows[i].Entry.Id;
-                    evt.menu.AppendAction("Find usages in C#", _ => LocalizationCodeSearchWindow.Open(config, id));
+                    evt.menu.AppendAction("Find usages in C#", _ => LocalizationEditorWindow.ShowCodeUsages(config, id));
                     evt.menu.AppendAction("Copy entry ID", _ => EditorGUIUtility.systemCopyBuffer = id);
                 }
             }));
