@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.2.2] — 2026-12-03
+
+- Fixed compilation with spine-unity 4.0. Unity enables the optional Spine integration for spine-unity 4.1.x and 4.2.x. Core text localization works with other Spine versions and in projects without Spine.
+
 ## [2.2.1] — 2026-12-02
 
 - Select a table or folder in Translations and keep the nested key tree. A table with the same name as its set appears once.

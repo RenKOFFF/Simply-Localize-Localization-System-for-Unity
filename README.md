@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.2.1**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.2.2**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.2.1"
+    "com.renkoff.simply-localize": "2.2.2"
   }
 }
 ```
@@ -261,9 +261,9 @@ Select a language code for each override on the component. Font, typography, spa
 
 ### Spine Integration
 
-When `com.esotericsoftware.spine.spine-unity` is installed, Simply Localize automatically
-enables its separate Spine runtime and editor assemblies. Spine is optional and is not added as
-a package dependency.
+Simply Localize enables its optional Spine runtime and editor assemblies for the
+`com.esotericsoftware.spine.spine-unity` 4.1 and 4.2 release lines. With other versions,
+including Spine 4.0, the core package and text localization work independently.
 
 - `Localized Spine Attachment` replaces one atlas region using a localized `Texture2D`. The
   inspector identifies the target by `Atlas Page + Region Path`, previews every language,

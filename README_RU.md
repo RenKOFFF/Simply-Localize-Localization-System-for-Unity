@@ -10,7 +10,7 @@ Simply Localize переводит текст и ассеты Unity. Меню и
 
 ## Установка
 
-Руководство для **2.2.1**. OpenUPM устанавливает опубликованную версию. Для установки из локальной копии репозитория выберите **Package Manager → + → Install package from disk** и откройте `src/SimplyLocalize/package.json`.
+Руководство для **2.2.2**. OpenUPM устанавливает опубликованную версию. Для установки из локальной копии репозитория выберите **Package Manager → + → Install package from disk** и откройте `src/SimplyLocalize/package.json`.
 
 ### Через OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.2.1"
+    "com.renkoff.simply-localize": "2.2.2"
   }
 }
 ```
@@ -263,9 +263,9 @@ text.ClearParams();
 
 ### Интеграция со Spine
 
-Если установлен `com.esotericsoftware.spine.spine-unity`, Simply Localize автоматически включает
-отдельные runtime/editor assembly интеграции. Spine остаётся необязательным и не добавляется в
-dependencies пакета.
+Simply Localize включает необязательные сборки интеграции для версий 4.1.x и 4.2.x
+пакета `com.esotericsoftware.spine.spine-unity`. С другими версиями, включая Spine 4.0,
+основной пакет и текстовая локализация работают самостоятельно.
 
 - `Localized Spine Attachment` заменяет один регион атласа локализованной `Texture2D`. Инспектор
   хранит цель как `Atlas Page + Region Path`, показывает превью для всех языков, проверяет размеры

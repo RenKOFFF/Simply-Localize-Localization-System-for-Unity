@@ -2,9 +2,9 @@
 
 Optional Spine support for localizing individual attachments and complete atlas pages.
 
-Runtime and editor code live in separate assemblies. Both assemblies are enabled through a
-Unity version define only when `com.esotericsoftware.spine.spine-unity` is installed, so the
-Spine remains an optional dependency of the game project.
+Unity enables both integration assemblies when the project installs spine-unity 4.1.x or
+4.2.x through UPM. With Spine 4.0, 4.3 or no Spine package, the core text and asset
+localization features remain available.
 
 ## Usage
 
