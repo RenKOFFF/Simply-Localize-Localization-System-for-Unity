@@ -33,7 +33,8 @@ namespace SimplyLocalize.Tests
             File.WriteAllText(PathFor("en"), "{\"translations\":{\"hello\":\"Hello\",\"external\":\"Register me\"}}");
             File.WriteAllText(PathFor("ru"), "{\"translations\":{\"hello\":\"\"}}");
             previousUndo = new HashSet<int>(Resources.FindObjectsOfTypeAll<LocalizationProjectUndo>().Select(r => r.GetInstanceID()));
-            host = ScriptableObject.CreateInstance<TextHost>(); host.position = new Rect(100, 100, 900, 600); host.ShowUtility();
+            host = ScriptableObject.CreateInstance<TextHost>(); host.ShowUtility();
+            host.position = new Rect(100, 100, 900, 600);
         }
         [TearDown] public void Cleanup()
         {

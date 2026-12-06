@@ -20,14 +20,15 @@ namespace SimplyLocalize.Editor.Windows
 
         private sealed class Row
         {
-            internal string FolderPath, Title, Detail, Language;
+            internal string FolderPath, Title, Detail, Language, OutsideTable;
             internal int Depth;
             internal ChannelEntrySearch.Entry Entry;
         }
 
         private readonly LocalizationProjectConfig config;
         private readonly string channel, onlySet;
-        private readonly bool trackSources;
+        private readonly TranslationLibraryView library;
+        private readonly Func<EditorProjectAssetData> assetData;
         private readonly LocalizationEntryKind kind;
         private readonly ILocalizationEditorTextReader reader;
         private readonly Action<string, string, string> choose;
@@ -40,8 +41,10 @@ namespace SimplyLocalize.Editor.Windows
         private Folder tree;
         internal Action<bool> SearchToggled;
         private Func<ChannelEntrySearch.Entry, bool> filter;
+        internal string Query { get => search.value; set => search.value = value ?? ""; }
         internal bool Searching => term.Length > 0;
         internal void ClearSearch() => search.value = "";
+        internal bool Includes(string id) => id != null && index != null && index.Entries.Any(e => e.Id == id && (filter == null || filter(e)));
         internal ChannelEntrySearch.Entry FirstInScope => index?.Entries.FirstOrDefault(e => filter == null || filter(e));
         internal void FilterTree(Func<ChannelEntrySearch.Entry, bool> predicate)
         {
@@ -62,16 +65,18 @@ namespace SimplyLocalize.Editor.Windows
             ?.GetGetMethod(true)?.CreateDelegate(typeof(Func<string>)) as Func<string>;
 
         internal EntrySearchView(LocalizationProjectConfig config, string channel, LocalizationEntryKind kind,
-            ILocalizationEditorTextReader reader, Action<string, string, string> choose, string onlySet = null, bool trackSources = false)
+            ILocalizationEditorTextReader reader, Action<string, string, string> choose, string onlySet = null, TranslationLibraryView library = null,
+            Func<EditorProjectAssetData> assetData = null)
         {
-            this.trackSources = trackSources;
+            this.assetData = assetData;
+            this.library = library;
             this.onlySet = onlySet; this.config = config; this.channel = channel; this.kind = kind; this.reader = reader; this.choose = choose;
             style.flexGrow = 1; style.minHeight = 0;
-            search = new ToolbarSearchField { name = "textSearch", tooltip = "Search this channel by translation, key or entry ID" };
+            search = new ToolbarSearchField { name = assetData == null ? "textSearch" : "assetSearch", tooltip = assetData == null ? "Search this channel by translation, key or entry ID" : "Search all tables in this set by key, assigned asset name or entry ID" };
             search.style.minWidth = 0; search.style.width = StyleKeyword.Auto; search.style.alignSelf = Align.Stretch;
             search.style.marginTop = search.style.marginBottom = 4; Add(search);
             status = new Label { name = "entrySearchStatus", style = { whiteSpace = WhiteSpace.Normal } }; Add(status);
-            list = new ListView(rows, 24, MakeRow, BindRow) { name = "textEntries", selectionType = SelectionType.Single };
+            list = new ListView(rows, 24, MakeRow, BindRow) { name = assetData == null ? "textEntries" : "assetEntries", selectionType = SelectionType.Single };
             list.style.flexGrow = 1; Add(list);
             search.RegisterValueChangedCallback(e =>
             {
@@ -111,7 +116,7 @@ namespace SimplyLocalize.Editor.Windows
         {
             selectedId = id;
             int i = id == null ? -1 : rows.FindIndex(r => r.Entry?.Id == id);
-            if (i < 0 && id != null && reveal && filter != null && !Searching && tree != null && ExpandTo(tree, TreePrefix, id))
+            if (i < 0 && id != null && reveal && (filter != null || assetData != null) && !Searching && tree != null && ExpandTo(tree, TreePrefix, id))
             {
                 Refresh();
                 return;
@@ -144,7 +149,7 @@ namespace SimplyLocalize.Editor.Windows
         {
             if (index == null || revision != EditorProjectSelection.Revision)
             {
-                try { index = new ChannelEntrySearch(config, channel, kind, reader, onlySet) { TrackSources = trackSources }; }
+                try { index = new ChannelEntrySearch(config, channel, kind, reader, onlySet) { TrackSources = library != null, AssetData = assetData }; }
                 catch (Exception error)
                 {
                     index = null; rows.Clear(); list.Rebuild();
@@ -157,13 +162,21 @@ namespace SimplyLocalize.Editor.Windows
             rows.Clear();
             if (term.Length == 0)
             {
-                if (filter != null) index.LoadTranslations();
+                if (filter != null) index.LoadValues();
                 tree ??= BuildTree();
                 AddFolder(tree, TreePrefix, 0);
             }
             else
+            {
+                if (library?.Scope != null) index.LoadValues();
                 foreach (var m in index.Find(term, DraftKey, DraftText))
-                    rows.Add(new Row { Entry = m.Entry, Title = m.Text ?? m.Key, Detail = m.Key + " · " + m.Entry.SetName, Language = m.Language });
+                    rows.Add(new Row
+                    {
+                        Entry = m.Entry, Language = m.Language, OutsideTable = library?.OutsideTable(m),
+                        Title = assetData == null ? m.Text ?? m.Key : m.Key,
+                        Detail = assetData == null ? m.Key + " · " + m.Entry.SetName : m.Text ?? m.Entry.SetName
+                    });
+            }
             list.fixedItemHeight = term.Length == 0 ? 24 : 46;
             list.Rebuild();
             Select(selectedId);
@@ -233,9 +246,11 @@ namespace SimplyLocalize.Editor.Windows
         {
             var row = rows[i]; element.userData = i; element.style.paddingLeft = 5 + 12 * row.Depth;
             element.tooltip = row.Entry == null ? row.Title : row.Entry.Key + " · " + row.Entry.SetName;
+            if (row.OutsideTable != null) element.tooltip += " · " + row.OutsideTable;
             element.Q<Label>("title").text = Highlight(row.Title, term);
             var detail = element.Q<Label>("path");
             detail.text = Highlight(row.Detail ?? "", term);
+            if (row.OutsideTable != null) detail.text = Highlight(row.OutsideTable, "") + " · " + detail.text;
             detail.style.display = row.Detail == null ? DisplayStyle.None : DisplayStyle.Flex;
             var badge = element.Q<Label>("language"); badge.text = row.Language;
             badge.style.display = row.Language == null ? DisplayStyle.None : DisplayStyle.Flex;

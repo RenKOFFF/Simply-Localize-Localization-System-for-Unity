@@ -15,7 +15,8 @@ namespace SimplyLocalize.Editor.Windows
     {
         [SerializeField] private LocalizationProjectConfig _config;
         [SerializeField] private string channelId, setId, appearanceLanguage, selectedText, selectedAsset;
-        [SerializeField] private int _activeTabIndex;
+        [SerializeField] private int _activeTabIndex, translationMode;
+        [SerializeField] private string textQuery, assetQuery, textTable, assetTable;
         [SerializeField] private bool selectionInitialized;
         [SerializeField] private ProjectViewDraft entryDraft;
         [SerializeField] private List<ProjectViewDraft> parkedText = new();
@@ -62,9 +63,9 @@ namespace SimplyLocalize.Editor.Windows
             if (showingCodeSearch && !visible && _activeTabIndex == 4) codeSession?.EnsureCurrent();
             showingCodeSearch = visible;
             if (codeSearch == null) return;
-            int active = visible ? _tabBar.childCount - 1 : _activeTabIndex;
+            int active = visible ? -1 : _activeTabIndex == 1 ? 0 : _activeTabIndex;
             for (int i = 0; i < _tabBar.childCount; i++)
-                _tabBar[i].style.borderBottomColor = i == active ? new Color(0.2f, 0.5f, 0.9f) : Color.clear;
+                _tabBar[i].style.borderBottomColor = Equals(_tabBar[i].userData, active) ? new Color(0.2f, 0.5f, 0.9f) : Color.clear;
             codeSearch.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
             if (_tabContent != null) _tabContent.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
             if (scopeBar != null) scopeBar.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
@@ -82,7 +83,7 @@ namespace SimplyLocalize.Editor.Windows
             codeSearch = null;
             showingCodeSearch = false;
             _config = config; selectionInitialized = true; channelId = config?.MainChannelId; setId = config?.MainChannel.DefaultSetId;
-            selectedText = selectedAsset = appearanceLanguage = null;
+            selectedText = selectedAsset = appearanceLanguage = textQuery = assetQuery = textTable = assetTable = null;
             EditorProjectSelection.Select(config, channelId, setId); BuildUI(); return true;
         }
         public bool TrySelectContext(string channel, string set = null)
@@ -93,7 +94,7 @@ namespace SimplyLocalize.Editor.Windows
             bool browsingSets = _activeTabIndex == 4 && channelId == context.ChannelId && parkedText.Count > 0 && entryDraft?.IsPending != true;
             if (!browsingSets && !CanNavigate()) return false;
             ClearAuxiliaryDrafts();
-            channelId = context.ChannelId; setId = context.SetId; selectedText = selectedAsset = null;
+            channelId = context.ChannelId; setId = context.SetId; selectedText = selectedAsset = textQuery = assetQuery = textTable = assetTable = null;
             EditorProjectSelection.Select(_config, channelId, setId); BuildUI(); return true;
         }
         public bool ShowTab(int index)
@@ -145,8 +146,8 @@ namespace SimplyLocalize.Editor.Windows
         private void OnFocus() { if (!building) UpdateUnsaved(); } // Refocus must not discard input or rebuild a popup's owner.
         private void CaptureSelection()
         {
-            if (textView != null) selectedText = textView.SelectedEntryId;
-            if (assetView != null) selectedAsset = assetView.SelectedEntryId;
+            if (textView != null) { selectedText = textView.SelectedEntryId; textQuery = textView.SearchQuery; textTable = textView.TablePath; }
+            if (assetView != null) { selectedAsset = assetView.SelectedEntryId; assetQuery = assetView.SearchQuery; assetTable = assetView.TablePath; }
             if (appearanceView != null) appearanceLanguage = appearanceView.SelectedLanguage;
         }
         private void CaptureWindowState()
@@ -252,13 +253,16 @@ namespace SimplyLocalize.Editor.Windows
                 scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap, flexShrink = 0 } }; rootVisualElement.Add(scopeBar); BuildScope();
                 _tabBar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, paddingLeft = 8, flexShrink = 0 } }; rootVisualElement.Add(_tabBar);
                 _activeTabIndex = Mathf.Clamp(_activeTabIndex, 0, Builtins.Length + customTabs.Count - 1);
+                if (_activeTabIndex <= 1) translationMode = _activeTabIndex;
                 var names = Builtins.Concat(customTabs.Select(t => t.name)).ToArray();
                 for (int i = 0; i < names.Length; i++)
                 {
+                    if (i == 1) continue; // Route 1 stays available for asset deep links.
                     int index = i;
-                    AddTabButton(names[i], "tab" + names[i].Replace(" ", ""), () => ShowTab(index), _config != null || i == 8);
+                    AddTabButton(names[i], "tab" + names[i].Replace(" ", ""), () => ShowTab(index == 0 ? translationMode : index), _config != null || i == 8).userData = index;
                 }
                 var usages = AddTabButton("C# Usages", "openCodeUsages", () => OpenCodeSearch(), _config != null);
+                usages.userData = -1;
                 usages.style.marginLeft = StyleKeyword.Auto;
                 usages.style.marginRight = 8;
                 windowMessage = new HelpBox("", HelpBoxMessageType.Error) { name = "windowMessage" }; windowMessage.style.display = DisplayStyle.None; rootVisualElement.Add(windowMessage);
@@ -323,12 +327,15 @@ namespace SimplyLocalize.Editor.Windows
                 case 0: textView = new ProjectTranslationsView(_config, channelId, setId, Changed, LocalizationEditorReaders.Text); textView.DraftChanged += UpdateUnsaved; view = textView;
                     textView.SelectedSetChanged += id =>
                     {
-                        setId = id; selectedText = textView.SelectedEntryId; selectedAsset = null;
+                        setId = id; selectedText = textView.SelectedEntryId; selectedAsset = assetQuery = assetTable = null;
                         EditorProjectSelection.Select(_config, channelId, setId); BuildScope();
                     };
+                    var restoreSet = setId; var restoreEntry = selectedText;
                     textView.RestoreParked(parkedText);
-                    if (entryDraft?.IsPending != true && selectedText != null) textView.OpenResult(setId, selectedText, null); break;
+                    textView.TablePath = textTable; textView.SearchQuery = textQuery;
+                    if (entryDraft?.IsPending != true && restoreEntry != null) textView.OpenResult(restoreSet, restoreEntry, null); break;
                 case 1: assetView = new ProjectAssetsView(_config, channelId, setId, Changed, LocalizationEditorReaders.Assets); assetView.DraftChanged += UpdateUnsaved; view = assetView;
+                    assetView.TablePath = assetTable; assetView.SearchQuery = assetQuery;
                     if (entryDraft?.IsPending != true && selectedAsset != null) assetView.SelectEntry(selectedAsset); break;
                 case 2: view = new ProjectLanguagesView(_config, this, channelId, Changed, EditAppearance); break;
                 case 3: appearanceView = new ProjectAppearanceView(_config, appearanceLanguage, Changed, LocalizationEditorReaders.ReadAppearance); appearanceView.DraftChanged += UpdateUnsaved; view = appearanceView; break;
@@ -346,6 +353,12 @@ namespace SimplyLocalize.Editor.Windows
                     if (tab is IContextualLocalizationTab contextual) contextual.SetContext(Context);
                     tab.Build(_tabContent); return;
             }
+            if (_activeTabIndex <= 1)
+            {
+                var toolbar = view.Q<Toolbar>();
+                toolbar.Insert(0, EntryModeButton("Text", 0));
+                toolbar.Insert(1, EntryModeButton("Assets", 1));
+            }
             disposableView = view as IDisposable; _tabContent.Add(view);
             if (entryDraft?.IsPending == true)
             {
@@ -362,6 +375,19 @@ namespace SimplyLocalize.Editor.Windows
             }
             if (textView != null) parkedText.Clear();
         }
+        private ToolbarButton EntryModeButton(string label, int route)
+        {
+            var button = new ToolbarButton(() => ShowTab(route)) { text = label, name = label.ToLowerInvariant() + "Mode" };
+            button.style.minWidth = 56;
+            if (route == _activeTabIndex)
+            {
+                button.style.unityFontStyleAndWeight = FontStyle.Bold;
+                button.style.borderBottomWidth = 2;
+                button.style.borderBottomColor = new Color(0.2f, 0.5f, 0.9f);
+            }
+            return button;
+        }
+
         private void OpenCoverageIssue(Utilities.CoverageWarning issue)
         {
             var set = _config.Sets.FirstOrDefault(item => item.Id == setId);
@@ -371,11 +397,11 @@ namespace SimplyLocalize.Editor.Windows
             { ShowError("This entry or language has changed. Check saved data again."); return; }
             if (issue.Kind == LocalizationEntryKind.Text)
             {
-                if (ShowTab(0)) textView?.OpenResult(setId, issue.EntryId, issue.LanguageCode);
+                if (ShowTab(0) && textView != null) { textView.TablePath = null; textView.SearchQuery = ""; textView.OpenResult(setId, issue.EntryId, issue.LanguageCode); }
             }
             else if (ShowTab(1) && assetView != null)
             {
-                assetView.SelectEntry(issue.EntryId);
+                assetView.TablePath = null; assetView.SearchQuery = ""; assetView.SelectEntry(issue.EntryId);
                 var field = assetView.Q<ObjectField>("asset_" + issue.LanguageCode);
                 if (field != null) { field.Focus(); assetView.Q<ScrollView>("assetDetails")?.ScrollTo(field); }
             }

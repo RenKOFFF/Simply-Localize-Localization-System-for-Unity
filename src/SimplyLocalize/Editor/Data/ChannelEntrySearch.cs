@@ -4,13 +4,13 @@ using System.Linq;
 
 namespace SimplyLocalize.Editor.Data
 {
-    // One editor snapshot. Loading direct translations is deferred until the first text query.
+    // A search snapshot loads localized values when first needed for a query or table filter.
     internal sealed class ChannelEntrySearch
     {
         internal sealed class Entry
         {
             internal readonly string Id, Key, SetId, SetName;
-            internal readonly Dictionary<string, string> Text = new(StringComparer.Ordinal);
+            internal readonly Dictionary<string, string> Values = new(StringComparer.Ordinal);
             internal Dictionary<string, LocalizationSourceReference> Sources;
             internal Entry(LocalizationContentSet set, LocalizationEntryDefinition entry)
             { Id = entry.Id; Key = entry.Key; SetId = set.Id; SetName = set.Name; }
@@ -31,6 +31,7 @@ namespace SimplyLocalize.Editor.Data
         private readonly LocalizationEntryKind kind;
         private readonly Dictionary<string, Entry> byId = new(StringComparer.Ordinal);
         internal bool TrackSources;
+        internal Func<EditorProjectAssetData> AssetData;
         private bool loaded;
         internal readonly List<Entry> Entries = new();
         internal readonly List<string> Errors = new();
@@ -48,10 +49,23 @@ namespace SimplyLocalize.Editor.Data
                 }
         }
 
-        internal void LoadTranslations()
+        internal void LoadValues()
         {
-            if (loaded || kind != LocalizationEntryKind.Text) return;
+            if (loaded) return;
             loaded = true;
+            if (kind == LocalizationEntryKind.Asset)
+            {
+                var assets = AssetData?.Invoke();
+                if (assets == null) return;
+                foreach (var entry in Entries)
+                    foreach (string language in assets.Languages)
+                        if (assets.Entries.ContainsKey(entry.Id) && assets.TryGetDirect(entry.Id, language, out var cell))
+                        {
+                            if (TrackSources) (entry.Sources ??= new()).Add(language, cell.Source);
+                            if (cell.Asset != null) entry.Values.Add(language, cell.Asset.name);
+                        }
+                return;
+            }
             foreach (var group in Entries.GroupBy(e => e.SetId))
             {
                 try
@@ -62,7 +76,7 @@ namespace SimplyLocalize.Editor.Data
                             if (data.TryGetDirect(entry.Id, language, out var cell))
                             {
                                 if (TrackSources) (entry.Sources ??= new()).Add(language, cell.Source);
-                                if (!string.IsNullOrEmpty(cell.Value)) entry.Text.Add(language, cell.Value);
+                                if (!string.IsNullOrEmpty(cell.Value)) entry.Values.Add(language, cell.Value);
                             }
                 }
                 catch (Exception error) { Errors.Add(group.First().SetName + ": " + error.Message); }
@@ -82,16 +96,16 @@ namespace SimplyLocalize.Editor.Data
                     result.Add(new Match(found, draftKey?.Invoke(found) ?? found.Key, null, null, 0));
                 return result;
             }
-            LoadTranslations();
+            LoadValues();
             foreach (var entry in Entries)
             {
                 string key = draftKey?.Invoke(entry) ?? entry.Key;
                 int best = Rank(key, query);
                 string preview = null, matchedLanguage = null;
-                if (kind == LocalizationEntryKind.Text)
+                if (kind == LocalizationEntryKind.Text || AssetData != null)
                     foreach (string language in channel.Languages)
                     {
-                        entry.Text.TryGetValue(language, out var value);
+                        entry.Values.TryGetValue(language, out var value);
                         if (draftText != null) value = draftText(entry, language, value);
                         if (matchedLanguage == null && !string.IsNullOrEmpty(value) && (preview == null || language == channel.DefaultLanguage)) preview = value;
                         int rank = Rank(value, query);

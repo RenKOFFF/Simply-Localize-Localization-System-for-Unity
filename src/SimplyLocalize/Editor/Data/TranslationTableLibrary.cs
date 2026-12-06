@@ -27,15 +27,16 @@ namespace SimplyLocalize.Editor.Data
 
         internal readonly List<Table> Tables = new();
         internal readonly List<Scope> Scopes = new();
-        internal TranslationTableLibrary(LocalizationProjectConfig config, string channelId)
+        internal TranslationTableLibrary(LocalizationProjectConfig config, string channelId,
+            LocalizationSourceKind kind = LocalizationSourceKind.TextTable, string onlySet = null)
         {
             var channel = config.Channels.Single(c => c.Id == channelId);
-            var sets = config.Sets.Where(s => channel.SetIds.Contains(s.Id)).ToList();
+            var sets = config.Sets.Where(s => channel.SetIds.Contains(s.Id) && (onlySet == null || s.Id == onlySet)).ToList();
             var routes = new Dictionary<(string, string, string), Table>();
             foreach (var set in sets)
             {
                 foreach (var binding in set.Sources.Where(b => channel.Languages.Contains(b.Language)))
-                    foreach (var source in binding.Sources.Where(s => s.Kind == LocalizationSourceKind.TextTable))
+                    foreach (var source in binding.Sources.Where(s => s.Kind == kind))
                     {
                         var parts = source.Address.Split('/');
                         int locale = Array.FindIndex(parts, 0, parts.Length - 1, p => p == binding.Language);

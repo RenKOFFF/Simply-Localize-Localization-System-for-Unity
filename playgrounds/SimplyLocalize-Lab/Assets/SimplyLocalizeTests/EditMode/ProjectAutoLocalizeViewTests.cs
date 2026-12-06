@@ -45,6 +45,24 @@ namespace SimplyLocalize.Tests
         }
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
         private void Click(string name) { var button = Field<UnityEngine.UIElements.Button>(name); using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit); }
+        [Test] public void ScanReviewAppearsOnlyForResultsAndOpeningFiltersKeepsThem()
+        {
+            var review = Field<VisualElement>("autoReview");
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(view.Scan(new GameObject[0]), Is.True);
+            Assert.That(Field<Label>("autoSummary").text, Does.Contain("No matching"));
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(view.Scan(new[] { label }), Is.True);
+            Field<Foldout>("autoFilters").value = true;
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(view.Candidates.Count, Is.EqualTo(1));
+            Assert.That(Field<TextField>("autoDetail").value, Does.Contain(view.Candidates[0].Text));
+            Assert.That(Field<VisualElement>("autoApply").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(view.PreviewChanges(), Is.True);
+            Assert.That(Field<VisualElement>("autoApply").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            view.CancelPreview();
+            Assert.That(Field<VisualElement>("autoPreview").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+        }
         [Test] public void ScanPreviewAndApplyButtonsBindByIdentityAndUndoTogether()
         {
             byte[] before = File.ReadAllBytes(source); Assert.That(view.Scan(new[] { label }), Is.True);

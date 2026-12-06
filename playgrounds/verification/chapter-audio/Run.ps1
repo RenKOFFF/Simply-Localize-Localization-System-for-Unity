@@ -9,13 +9,8 @@ $results = Join-Path $ResultsDirectory ('SL-Chapter-' + [guid]::NewGuid().ToStri
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Invoke-Hidden([string] $exe, [string[]] $arguments, [int] $timeout, [string] $log) {
-    $quoted = $arguments | ForEach-Object { '"' + $_ + '"' }
-    $process = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -WindowStyle Hidden
-    if (!$process.WaitForExit($timeout * 1000)) {
-        $process.Kill()
-        throw "Timed out. See $log"
-    }
-    if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode). See $log" }
+    & python "$PSScriptRoot/../run_isolated.py" --timeout $timeout $exe @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Exit code ${LASTEXITCODE}. See $log" }
 }
 
 function Write-Wave([string] $path) {

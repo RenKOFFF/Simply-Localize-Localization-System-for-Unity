@@ -10,11 +10,11 @@ localization features remain available.
 
 1. Add `Localized Spine Attachment` next to a `SkeletonAnimation`, `SkeletonRenderer`,
    or `SkeletonGraphic` component.
-2. Create an asset entry in Simply Localize > Assets and assign its channel, set and entry
+2. Create an asset entry in Simply Localize > Translations > Assets and assign its channel, set and entry
    in the component Inspector. The binding stores the entry ID and survives key renames.
 3. Select the Spine atlas region path to replace, for example `props/poster_scotch`.
 4. Open Saved translations preview to compare the selected channel's fallback textures.
-   Edit direct assignments in Simply Localize > Assets.
+   Edit direct assignments in Simply Localize > Translations > Assets.
 5. Under `Localization Template`, select a language and extract the source region.
 
 The generated PNG is imported as a standalone `Texture2D`. Its width and height must

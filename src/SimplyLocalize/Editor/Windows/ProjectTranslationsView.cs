@@ -34,6 +34,8 @@ namespace SimplyLocalize.Editor.Windows
         private LocalizationProjectEdit edit;
         private readonly Dictionary<string, string> values = new(), destinations = new();
         private EntrySearchView browser;
+        internal string TablePath { get => library.Scope?.Path; set => library.Pick(library.Library?.Scopes.FirstOrDefault(scope => scope.Path == value)); }
+        internal string SearchQuery { get => browser.Query; set => browser.Query = value; }
         private TranslationLibraryView library;
         private PopupField<TranslationTableLibrary.Table> newTable;
         private string returnSet, returnEntry;
@@ -108,7 +110,7 @@ namespace SimplyLocalize.Editor.Windows
             var split = new TwoPaneSplitView(0, 285, TwoPaneSplitViewOrientation.Horizontal);
             split.style.flexGrow = 1; split.style.minWidth = 0; split.style.minHeight = 0; Add(split);
             var left = new VisualElement { style = { minWidth = 180 } };
-            browser = new EntrySearchView(config, channelId, LocalizationEntryKind.Text, reader, OpenResult, trackSources: true);
+            browser = new EntrySearchView(config, channelId, LocalizationEntryKind.Text, reader, OpenResult, library: library);
             browser.DraftKey = e => e.Id == selected && edit != null ? pendingKey : parked.TryGetValue(e.Id, out var draft) ? draft.Key : null;
             browser.DraftText = (e, language, saved) =>
             {
@@ -286,7 +288,6 @@ namespace SimplyLocalize.Editor.Windows
             var key = new TextField("Key") { name = "entryKey", value = pendingKey }; key.SetEnabled(edit != null);
             key.RegisterValueChangedCallback(e => { pendingKey = e.newValue; UpdateSave(); });
             LocalizationCodeSearchView.AddKeyRow(details, key, config, selected, data.Entries[selected]);
-            key.AddManipulator(new ContextualMenuManipulator(e => e.menu.AppendAction("Copy entry ID", _ => EditorGUIUtility.systemCopyBuffer = selected)));
             var description = new TextField("Translator note") { name = "entryDescription", value = pendingDescription, multiline = true }; description.SetEnabled(edit != null);
             description.RegisterValueChangedCallback(e => { if (edit == null) return; pendingDescription = e.newValue; UpdateSave(); }); details.Add(description);
             if (edit == null) details.Add(new HelpBox("Preview only. " + editError, HelpBoxMessageType.Warning));

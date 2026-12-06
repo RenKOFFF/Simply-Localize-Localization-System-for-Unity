@@ -14,6 +14,8 @@ namespace SimplyLocalize.Editor.Windows
     /// <summary>Asset entry authoring for one channel/set. Hosts must call CanLeave before replacing a pending view.</summary>
     public sealed class ProjectAssetsView : VisualElement, IDisposable
     {
+        internal static string PreviewBesideFieldPref => "SimplyLocalize.Assets.PreviewBesideField." + Application.dataPath;
+        private const string LayoutStyleGuid = "6937371a6bf14ed58092847685997678";
         private readonly LocalizationProjectConfig config;
         private readonly string channelId, setId;
         private readonly ILocalizationEditorAssetReader reader;
@@ -23,13 +25,16 @@ namespace SimplyLocalize.Editor.Windows
         private readonly Dictionary<string, Object> values = new();
         private readonly HashSet<string> removed = new();
         private readonly Dictionary<string, string> destinations = new();
-        private readonly List<KeyValuePair<string, string>> visibleRows = new();
+        private readonly TranslationLibraryView library = new(showSingleTable: true);
+        private EntrySearchView browser;
+        private Label listHeading;
+        internal string TablePath { get => library.Scope?.Path; set => library.Pick(library.Library?.Scopes.FirstOrDefault(scope => scope.Path == value)); }
+        internal string SearchQuery { get => browser.Query; set => browser.Query = value; }
         private readonly List<Action> previews = new();
-        private ListView list;
         private ScrollView details;
         private HelpBox message;
         private Button save;
-        private string selected, pendingKey, query = "", editError;
+        private string selected, pendingKey, editError;
         private Type previewType = typeof(Object);
         private bool disposed;
         private LocalizationDraftBaseline restoredBaseline;
@@ -75,30 +80,102 @@ namespace SimplyLocalize.Editor.Windows
             this.config = config != null ? config : throw new ArgumentNullException(nameof(config));
             this.channelId = channelId ?? config.MainChannelId;
             this.setId = setId ?? config.Channels.Single(c => c.Id == this.channelId).DefaultSetId;
-            this.changed = changed; this.reader = reader; name = "projectAssets"; style.flexGrow = 1;
+            this.changed = changed; this.reader = reader; name = "projectAssets"; style.flexGrow = 1; style.minHeight = 0;
             RegisterCallback<AttachToPanelEvent>(_ => LocalizationProjectUndo.Changed += OnHistory);
             RegisterCallback<DetachFromPanelEvent>(_ => Dispose()); Build(); Reload();
         }
         private void Build()
         {
-            var toolbar = new Toolbar(); var search = new ToolbarSearchField { name = "assetSearch" }; search.style.flexGrow = 1;
-            search.RegisterValueChangedCallback(e => { query = e.newValue ?? ""; Filter(); }); toolbar.Add(search);
-            toolbar.Add(new ToolbarButton(() => { if (CanLeave()) Reload(); }) { text = "Reload from disk" }); Add(toolbar);
-            message = new HelpBox("", HelpBoxMessageType.Error) { name = "assetMessage" }; message.style.display = DisplayStyle.None; Add(message);
-            var split = new TwoPaneSplitView(0, 240, TwoPaneSplitViewOrientation.Horizontal); split.style.flexGrow = 1; Add(split);
+            var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(AssetDatabase.GUIDToAssetPath(LayoutStyleGuid));
+            styleSheets.Add(sheet);
+            var toolbar = new Toolbar();
+            toolbar.Add(library);
+            toolbar.Add(new VisualElement { style = { flexGrow = 1 } });
+            AddPreviewLayoutButtons(toolbar);
+            toolbar.Add(new ToolbarButton(() => { if (CanLeave()) Reload(); }) { text = "Reload from disk" });
+            Add(toolbar);
+            message = new HelpBox("", HelpBoxMessageType.Error) { name = "assetMessage" };
+            message.style.display = DisplayStyle.None;
+            Add(message);
+
+            var split = new TwoPaneSplitView(0, 285, TwoPaneSplitViewOrientation.Horizontal);
+            split.style.flexGrow = 1; split.style.minHeight = 0; Add(split);
             var left = new VisualElement { style = { minWidth = 180 } };
-            list = new ListView(visibleRows, 25, () => new Label(), (element, index) =>
-            { var label = (Label)element; label.text = visibleRows[index].Value; label.tooltip = visibleRows[index].Key; })
-            { name = "assetEntries", selectionType = SelectionType.Single, virtualizationMethod = CollectionVirtualizationMethod.FixedHeight };
-            list.style.flexGrow = 1; list.RegisterSelectionChanged(items =>
+            listHeading = LanguagePickerStyle.Heading("Keys"); left.Add(listHeading);
+            browser = new EntrySearchView(config, channelId, LocalizationEntryKind.Asset, null,
+                (_, id, __) => { if (id != selected && CanLeave()) SelectEntry(id); else browser.Select(selected); },
+                setId, library: library, assetData: () => data);
+            browser.SearchToggled = searching =>
             {
-                if (items.FirstOrDefault() is KeyValuePair<string, string> item && item.Key != selected)
-                { if (CanLeave()) SelectEntry(item.Key); else RestoreSelection(); }
-            });
-            left.Add(list); var key = new TextField { name = "newAssetKey" }; left.Add(key);
+                listHeading.text = searching ? "Results · all tables" : "Keys";
+                if (!searching && selected != null && library.Scope != null && !browser.Includes(selected))
+                {
+                    library.ResetScope();
+                    browser.FilterTree(null);
+                }
+                if (!searching) browser.Select(selected, reveal: true);
+            };
+            library.CanChange = CanLeave;
+            library.Changed += ChangeScope;
+            left.Add(browser);
+            var key = new TextField { name = "newAssetKey" }; left.Add(key);
             left.Add(new Button(() => AddEntry(key.value)) { text = "Add key", name = "addAssetKey" }); split.Add(left);
-            details = new ScrollView { name = "assetDetails", style = { flexGrow = 1, minWidth = 280, paddingLeft = 16, paddingRight = 16, paddingTop = 12 } }; split.Add(details);
+            details = new ScrollView { name = "assetDetails", style = { flexGrow = 1, minWidth = 280, paddingLeft = 16, paddingRight = 16, paddingTop = 12 } };
+            split.Add(details);
         }
+
+        private void AddPreviewLayoutButtons(Toolbar toolbar)
+        {
+            toolbar.Add(new Label("Preview") { name = "assetPreviewLabel" });
+            var below = MakeButton("assetPreviewBelow", "Below", "Show previews below the object fields");
+            var beside = MakeButton("assetPreviewBeside", "Beside", "Show previews beside the object fields");
+            below.clicked += () => Select(false);
+            beside.clicked += () => Select(true);
+            Apply(EditorPrefs.GetBool(PreviewBesideFieldPref, false));
+
+            void Apply(bool sideBySide)
+            {
+                EnableInClassList("preview-beside", sideBySide);
+                below.EnableInClassList("selected", !sideBySide);
+                beside.EnableInClassList("selected", sideBySide);
+            }
+
+            void Select(bool sideBySide)
+            {
+                Apply(sideBySide);
+                EditorPrefs.SetBool(PreviewBesideFieldPref, sideBySide);
+            }
+
+            ToolbarButton MakeButton(string id, string label, string hint)
+            {
+                var button = new ToolbarButton { name = id, text = label, tooltip = hint };
+                button.AddToClassList("preview-layout-button");
+                var icon = new VisualElement { pickingMode = PickingMode.Ignore };
+                icon.AddToClassList("preview-layout-icon");
+                var color = EditorGUIUtility.isProSkin ? new Color(0.78f, 0.78f, 0.78f) : new Color(0.25f, 0.25f, 0.25f);
+                var field = new VisualElement { pickingMode = PickingMode.Ignore, style = { backgroundColor = color } };
+                field.AddToClassList("field-mark");
+                icon.Add(field);
+                icon.Add(new VisualElement { pickingMode = PickingMode.Ignore, style = { flexGrow = 1, alignSelf = Align.Stretch, backgroundColor = color } });
+                button.Add(icon);
+                toolbar.Add(button);
+                return button;
+            }
+        }
+
+        private bool InScope(ChannelEntrySearch.Entry entry) => library.Scope == null || entry.Sources != null && entry.Sources.Any(pair =>
+            library.Scope.Tables.Contains(library.Library.Owner(setId, pair.Key, pair.Value)));
+
+        private void ChangeScope()
+        {
+            if (data == null) return;
+            browser.FilterTree(library.Scope == null ? null : InScope);
+            var next = browser.Includes(selected) ? selected : browser.FirstInScope?.Id;
+            if (next != null) SelectEntry(next);
+            else { CloseEdit(); selected = null; browser.Select(null); ShowEmpty(); }
+            browser.ClearSearch();
+        }
+
         public bool CanLeave()
         {
             if (!HasPendingChanges) return true;
@@ -111,12 +188,15 @@ namespace SimplyLocalize.Editor.Windows
             CloseEdit();
             try
             {
-                data = EditorProjectAssetData.Load(config, channelId, setId, reader); ShowError(null); Filter();
+                data = EditorProjectAssetData.Load(config, channelId, setId, reader);
+                library.Refresh(new TranslationTableLibrary(config, channelId, LocalizationSourceKind.AssetTable, setId));
+                browser.Invalidate(); browser.FilterTree(library.Scope == null ? null : InScope);
+                ShowError(null);
                 if (selected != null && data.Entries.ContainsKey(selected)) SelectEntry(selected);
                 else { selected = null; ShowEmpty(); }
                 return true;
             }
-            catch (Exception failure) { data = null; visibleRows.Clear(); list.Rebuild(); details.Clear(); ShowError(failure.Message); return false; }
+            catch (Exception failure) { data = null; browser.Invalidate(); details.Clear(); ShowError(failure.Message); return false; }
         }
         public void SelectEntry(string entryId)
         {
@@ -134,7 +214,7 @@ namespace SimplyLocalize.Editor.Windows
                 catch (Exception failure) { CloseEdit(); editError = failure.Message; }
                 data = EditorProjectAssetData.Load(config, channelId, setId, reader);
                 if (!data.Entries.ContainsKey(entryId)) throw new ArgumentException("This asset entry no longer belongs to the selected set.");
-                pendingKey = data.Entries[entryId]; ShowError(null); BuildDetails(); RestoreSelection();
+                pendingKey = data.Entries[entryId]; ShowError(null); BuildDetails(); browser.Select(selected, reveal: true);
             }
             catch (Exception failure) { CloseEdit(); selected = null; details.Clear(); ShowError(failure.Message); }
         }
@@ -144,38 +224,67 @@ namespace SimplyLocalize.Editor.Windows
             var key = new TextField("Key") { name = "assetKey", value = pendingKey }; key.SetEnabled(edit != null);
             key.RegisterValueChangedCallback(e => { if (edit == null) return; pendingKey = e.newValue; UpdateSave(); });
             LocalizationCodeSearchView.AddKeyRow(details, key, config, selected, data.Entries[selected]);
-            details.Add(new TextField("ID") { name = "assetId", value = selected, isReadOnly = true });
             if (edit == null) details.Add(new HelpBox("Preview only. " + editError, HelpBoxMessageType.Warning));
+            var sources = new Foldout { name = "assetSources", text = "Source details", value = false };
             var types = new[] { typeof(Object), typeof(Texture), typeof(Sprite), typeof(AudioClip), typeof(TMPro.TMP_FontAsset), typeof(Font), typeof(Material), typeof(GameObject) };
             var type = new DropdownField("Preview as", types.Select(t => t.Name).ToList(), previewType.Name) { name = "assetPreviewType" };
-            type.RegisterValueChangedCallback(e => { previewType = types.Single(t => t.Name == e.newValue); foreach (var refresh in previews) refresh(); }); details.Add(type);
-            details.Add(new Label("Preview uses saved values and the channel's fallback. Save to preview your changes.") { style = { whiteSpace = WhiteSpace.Normal } });
-            foreach (string code in data.Languages) AddLanguage(code);
+            type.RegisterValueChangedCallback(e => { previewType = types.Single(t => t.Name == e.newValue); foreach (var refresh in previews) refresh(); }); sources.Add(type);
+            foreach (string code in data.Languages) AddLanguage(code, sources);
+            details.Add(sources);
             var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 12 } };
             save = new Button(() => SaveChanges()) { text = "Save entry", name = "saveAsset" }; LanguagePickerStyle.Primary(save); actions.Add(save);
             actions.Add(new Button(() => Reload(true)) { text = "Discard", name = "discardAsset" }); details.Add(actions); UpdateSave();
-            var management = new Foldout { text = "Move or remove entry", name = "manageAsset" }; management.SetEnabled(edit != null);
+            var management = new Foldout { text = "Move or remove entry", name = "manageAsset", value = false }; management.SetEnabled(edit != null);
             management.Add(new ProjectEntryMovePicker(config, setId, LocalizationSourceKind.AssetTable, "Asset", (target, addresses) => MoveEntry(target, addresses)));
             management.Add(new Button(() =>
             {
                 if (EditorUtility.DisplayDialog("Remove localization entry", "Remove this key and its asset bindings? Asset files and keys still used by other registered entries are kept.", "Remove", "Cancel")) RemoveEntry();
             }) { text = "Remove entry", name = "deleteAsset" }); details.Add(management);
         }
-        private void AddLanguage(string code)
+        private void AddLanguage(string code, Foldout sourcesPanel)
         {
-            var card = new VisualElement(); LanguagePickerStyle.Card(card);
+            var row = new VisualElement();
+            row.AddToClassList("asset-language-row");
+            var card = new VisualElement();
+            card.AddToClassList("asset-assignment");
+            row.Add(card);
+            var sourceDetails = new VisualElement();
+            sourceDetails.Add(LanguagePickerStyle.Heading(code)); sourcesPanel.Add(sourceDetails);
             card.Add(LanguagePickerStyle.Heading(config.Languages.Single(l => l.Code == code).DisplayName + " · " + code));
             bool exists = data.TryGetDirect(selected, code, out var direct);
-            var field = new ObjectField("Direct asset") { name = "asset_" + code, objectType = typeof(Object), allowSceneObjects = false,
+            var field = new ObjectField() { name = "asset_" + code, objectType = typeof(Object), allowSceneObjects = false,
                 value = removed.Contains(code) ? null : values.TryGetValue(code, out var pending) ? pending : direct?.Asset }; field.SetEnabled(edit != null);
+            var resolved = new Label { name = "assetResolved_" + code, style = { whiteSpace = WhiteSpace.Normal } };
+            Object previewAsset = null;
+            IAssetPreviewRenderer renderer = null;
+            var preview = new IMGUIContainer { name = "assetPreview_" + code, style = { height = 112 } };
+            preview.AddToClassList("asset-preview");
+            preview.onGUIHandler = () =>
+            {
+                if (previewAsset != null) renderer.DrawPreview(preview.contentRect, previewAsset);
+            };
+            void SizePreview(float width)
+            {
+                Vector2 dimensions = previewAsset is Sprite sprite ? sprite.rect.size
+                    : previewAsset is Texture2D texture ? new Vector2(texture.width, texture.height) : Vector2.zero;
+                preview.style.height = dimensions.x > 0 && width > 0
+                    ? Mathf.Clamp(Mathf.Min(width, 420f) * dimensions.y / dimensions.x, 64f, 256f)
+                    : 112f;
+            }
+            preview.RegisterCallback<GeometryChangedEvent>(evt =>
+            {
+                if (!Mathf.Approximately(evt.oldRect.width, evt.newRect.width)) SizePreview(evt.newRect.width);
+            });
             void SetValue(Object value)
             {
                 if (edit == null) return; removed.Remove(code);
                 if (exists && value == direct.Asset) values.Remove(code); else values[code] = value;
-                field.SetValueWithoutNotify(value); UpdateSave();
+                field.SetValueWithoutNotify(value); RefreshPreview(); UpdateSave();
             }
-            field.RegisterValueChangedCallback(e => SetValue(e.newValue)); card.Add(field);
-            card.Add(new Label(exists ? "Source: " + direct.Source.ProviderId + ":" + direct.Source.Address : "No direct entry")
+            field.RegisterValueChangedCallback(e => SetValue(e.newValue));
+            field.style.height = 20; field.style.flexShrink = 0; field.style.minWidth = 0;
+            card.Add(field);
+            sourceDetails.Add(new Label(exists ? "Source: " + direct.Source.ProviderId + ":" + direct.Source.Address : "No direct entry")
                 { name = "assetOrigin_" + code, style = { whiteSpace = WhiteSpace.Normal } });
             if (exists && config.Sets.SelectMany(s => s.Sources).SelectMany(s => s.Sources).Count(s => s.Kind == direct.Source.Kind && s.ProviderId == direct.Source.ProviderId
                 && string.Equals(s.Address, direct.Source.Address, s.ProviderId == "resources" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) > 1)
@@ -186,28 +295,42 @@ namespace SimplyLocalize.Editor.Windows
                 var addresses = sources.Select(s => s.Address).ToList();
                 var destination = new DropdownField("Write to", new[] { "Choose a source" }.Concat(addresses).ToList(), "Choose a source") { name = "assetDestination_" + code };
                 if (destinations.TryGetValue(code, out var chosen)) destination.SetValueWithoutNotify(chosen);
+                else if (!browser.Searching && library.Scope?.Table != null && library.Scope.Table.Addresses.TryGetValue(code, out var address) && addresses.Contains(address))
+                {
+                    destinations[code] = address;
+                    destination.SetValueWithoutNotify(address);
+                }
                 destination.RegisterValueChangedCallback(e => { if (addresses.Contains(e.newValue)) destinations[code] = e.newValue; else destinations.Remove(code); UpdateSave(); }); card.Add(destination);
             }
-            var empty = new Button(() => SetValue(null)) { text = "Store empty value", name = "emptyAsset_" + code }; empty.SetEnabled(edit != null); card.Add(empty);
+            var empty = new Button(() => SetValue(null)) { text = "Store empty value", name = "emptyAsset_" + code }; empty.SetEnabled(edit != null); sourceDetails.Add(empty);
             if (exists)
             {
-                var remove = new Button(() => { if (edit == null) return; values.Remove(code); removed.Add(code); field.SetValueWithoutNotify(null); UpdateSave(); })
-                    { text = "Remove direct entry", name = "removeAsset_" + code }; remove.SetEnabled(edit != null); card.Add(remove);
+                var remove = new Button(() => { if (edit == null) return; values.Remove(code); removed.Add(code); field.SetValueWithoutNotify(null); RefreshPreview(); UpdateSave(); })
+                    { text = "Remove direct entry", name = "removeAsset_" + code }; remove.SetEnabled(edit != null); sourceDetails.Add(remove);
             }
             if (sources.Length == 0) card.Add(new Button(() => { if (CanLeave()) CreateTable(code); }) { text = "Create asset table", name = "createAssetTable_" + code });
-            var resolved = new Label { name = "assetResolved_" + code, style = { whiteSpace = WhiteSpace.Normal } }; card.Add(resolved);
-            Object previewAsset = null;
-            var preview = new IMGUIContainer(() =>
+            card.Add(resolved); row.Add(preview);
+            void RefreshPreview()
             {
-                if (previewAsset != null) AssetPreviewRegistry.GetRendererFor(previewAsset).DrawPreview(GUILayoutUtility.GetRect(100, 120, GUILayout.ExpandWidth(true)), previewAsset);
-            }) { name = "assetPreview_" + code }; card.Add(preview);
-            void Refresh()
-            {
-                bool found = data.TryResolve(selected, code, out var cell, previewType); previewAsset = found ? cell.Asset : null;
-                resolved.text = found ? (cell.Language == code ? "Direct" : "Fallback") + " · " + cell.Language + " · " + cell.Asset.name + " (" + cell.Asset.GetType().Name + ")" : "No matching asset for " + previewType.Name;
-                preview.style.display = found ? DisplayStyle.Flex : DisplayStyle.None; preview.MarkDirtyRepaint();
+                bool pendingAssignment = values.ContainsKey(code) || removed.Contains(code);
+                if (pendingAssignment)
+                {
+                    previewAsset = previewType.IsInstanceOfType(field.value) ? field.value : null;
+                    resolved.text = previewAsset == null ? "No matching draft asset" : "Unsaved assignment";
+                }
+                else
+                {
+                    bool found = data.TryResolve(selected, code, out var cell, previewType);
+                    previewAsset = found ? cell.Asset : null;
+                    resolved.text = found ? (cell.Language == code ? "" : "Fallback · " + cell.Language + " · " + cell.Asset.name + " (" + cell.Asset.GetType().Name + ")")
+                        : "No matching asset for " + previewType.Name;
+                }
+                resolved.style.display = resolved.text.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+                renderer = previewAsset == null ? null : AssetPreviewRegistry.GetRendererFor(previewAsset);
+                preview.style.display = renderer == null ? DisplayStyle.None : DisplayStyle.Flex;
+                SizePreview(preview.contentRect.width); preview.MarkDirtyRepaint();
             }
-            previews.Add(Refresh); Refresh(); details.Add(card);
+            previews.Add(RefreshPreview); RefreshPreview(); details.Add(row);
         }
         public bool SaveChanges()
         {
@@ -229,10 +352,25 @@ namespace SimplyLocalize.Editor.Windows
             if (HasPendingChanges) { ShowError("Save or discard the current entry first."); return false; }
             try
             {
-                using var registration = new LocalizationProjectEdit(config);
+                var scope = library.Scope;
+                var target = scope?.Table ?? (scope?.Tables.Count == 1 ? scope.Tables[0] : null);
+                if (scope != null && target == null) throw new InvalidOperationException("Choose a table in this folder for the new key.");
+                using var registration = new LocalizationProjectAssetEdit(config);
                 string id = registration.Draft.Sets.Single(s => s.Id == setId).AddEntry(key, LocalizationEntryKind.Asset).Id;
-                EditorProjectAssetData.Load(registration.Draft, channelId, setId, reader);
-                LocalizationProjectUndo.Record(registration.Commit(), "Register localized asset"); CloseEdit(); selected = id; Reload(); changed?.Invoke(); return true;
+                var snapshot = EditorProjectAssetData.Load(registration.Draft, channelId, setId, reader);
+                if (target != null)
+                {
+                    bool existing = snapshot.Languages.Any(code => snapshot.TryGetDirect(id, code, out _));
+                    if (!existing)
+                    {
+                        var channel = config.Channels.Single(c => c.Id == channelId);
+                        string code = target.Addresses.ContainsKey(channel.DefaultLanguage) ? channel.DefaultLanguage : channel.Languages.First(target.Addresses.ContainsKey);
+                        registration.SetAsset(id, code, null, target.Addresses[code]);
+                    }
+                    else if (!snapshot.Languages.Any(code => snapshot.TryGetDirect(id, code, out var cell) && TranslationTableLibrary.Contains(target, setId, code, cell.Source)))
+                        throw new InvalidOperationException("This key already exists in another table. Register it there.");
+                }
+                LocalizationProjectUndo.Record(registration.Commit(), "Register localized asset"); CloseEdit(); browser.ClearSearch(); selected = id; Reload(); changed?.Invoke(); return true;
             }
             catch (Exception failure) { ShowError(failure.Message); return false; }
         }
@@ -257,16 +395,15 @@ namespace SimplyLocalize.Editor.Windows
         private void ShowEmpty()
         {
             details.Clear(); details.Add(new Label("Select an asset key, or add a new key."));
-            var extras = data.Languages.SelectMany(data.GetUnregistered).GroupBy(c => c.Key).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
+            var extras = data.Languages.SelectMany(data.GetUnregistered)
+                .Where(cell => library.Scope == null || library.Scope.Tables.Contains(library.Library.Owner(setId, cell.Language, cell.Source)))
+                .GroupBy(c => c.Key).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
             if (extras.Length == 0) return;
             details.Add(new HelpBox("These source keys are not registered in this set. Runtime ignores them until registered.", HelpBoxMessageType.Info));
             var unregistered = new ListView(extras, 28, () => new Button(), (element, index) =>
             { string key = extras[index].Key; var button = (Button)element; button.text = "Register " + key; button.clickable = new Clickable(() => AddEntry(key)); }) { name = "unregisteredAssets" };
             unregistered.style.height = 200; details.Add(unregistered);
         }
-        private void Filter()
-        { visibleRows.Clear(); if (data != null) visibleRows.AddRange(data.Entries.Where(p => p.Value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).OrderBy(p => p.Value, StringComparer.Ordinal)); list.Rebuild(); RestoreSelection(); }
-        private void RestoreSelection() { int index = visibleRows.FindIndex(p => p.Key == selected); list.SetSelectionWithoutNotify(index < 0 ? Array.Empty<int>() : new[] { index }); }
         private void UpdateSave() { save?.SetEnabled(HasPendingChanges); DraftChanged?.Invoke(); }
         private void ShowError(string error) { message.text = error ?? ""; message.style.display = string.IsNullOrEmpty(error) ? DisplayStyle.None : DisplayStyle.Flex; }
         private void OnHistory() { if (HasPendingChanges) ShowError("History changed. Discard and reload before saving."); else Reload(); }

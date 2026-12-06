@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.2.2**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.3.0**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.2.2"
+    "com.renkoff.simply-localize": "2.3.0"
   }
 }
 ```
@@ -54,7 +54,7 @@ https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity.git?pa
 
 1. Open **Window → Simply Localize → Localization Editor**. In Setup, select the languages, choose default and fallback, then click **Create localization**. Setup creates `Assets/SimplyLocalize/Resources/SimplyLocalizeSettings.asset`.
 2. Keep **Main / Common** selected. In **Translations**, add `Menu/Play`, enter a value for each language, and save.
-3. Add `LocalizedText` to a TMP or legacy Text object and select the entry. Enter Play Mode and switch the Main language to check both values. Use **Assets** for sprites and audio clips.
+3. Add `LocalizedText` to a TMP or legacy Text object and select the entry. Enter Play Mode and switch the Main language to check both values. Use **Translations → Assets** for sprites and audio clips.
 4. For existing files, connect the JSON or asset table under **Settings → Content sets → Connect a source**, select the language and register the keys. JSON can also be edited outside Unity and reread with **Reload from disk**.
 
 A **channel** chooses a language. A **content set** groups entries loaded together. If only English voice exists, create an independent Voice channel with `en` and connect the set containing the clips. Keep subtitles in Main with `en` and `ru`. For a chapter the game loads later, enable its set for that channel and acquire it when entering the chapter.
@@ -93,12 +93,17 @@ or prefab rewrites; string lookups still depend on their channel/set/key.
 Notes are keyed by EntryId in `Assets/SimplyLocalize/Editor/Notes/<config GUID>.json`,
 outside runtime Resources. Conflicts and external changes stop a stale save.
 
-### Assets Tab
+### Translations → Assets
 
-Choose a registered asset entry, inspect direct/fallback values and previews, and assign
-assets per language. Create or connect exact source tables. When multiple tables are
-connected, choose the destination explicitly. Native assets and configuration changes
-commit together, with rollback and Unity Undo/Redo.
+Open **Translations** and switch from **Text** to **Assets**.
+
+Select a table to browse its key tree. Search across the current content set by key or
+assigned object name. Next to **Preview**, click **Below** to show images under each field
+(the default) or **Beside** for a compact list. The editor remembers your choice for this project.
+Portrait and landscape images keep their proportions as the window resizes. Expand **Source details**
+for source addresses, preview type, and direct binding actions. Right-click a
+key to copy its entry ID. Adding a key in a specific table registers it there.
+Native table edits support Unity Undo/Redo.
 
 ### Languages Tab
 
@@ -135,8 +140,21 @@ After an assembly reload, scan/CSV input is retained but a fresh preview is requ
 
 ### Tools Tab
 
+#### Google Sheets
+
+1. Enable the Google Sheets API in your Google Cloud project, configure the OAuth consent screen and create a **Desktop app** OAuth client. If the app is in testing, add the translator's Google account as a test user. Download the client JSON and keep it outside the Unity project. [Google setup guide](https://developers.google.com/workspace/guides/create-credentials#desktop-app)
+2. Open **Tools → Google Sheets**, choose the Resources text table in the current channel and set, paste the URL of the worksheet tab (including `gid`) and click **Save link**. Click **Connect Google account**, select the client JSON and sign in with an account that can edit the spreadsheet.
+3. Start with an empty worksheet or use a header such as `EntryId | Key | en | ru` (one heading per cell). Format managed columns as **Plain text** when entering values such as `001`. For a new key, leave `EntryId` blank. To rename an existing key, keep its ID. Other columns can hold translator notes.
+4. Click **Preview sync**. The **Direction** column shows **To Google Sheets** for uploads and **To Unity** for downloads. Select a change to compare both values. If both sides changed the same translation, choose the version to keep. Review row removals as well, then click **Apply sync**.
+
+Commit `ProjectSettings/SimplyLocalize/GoogleSheets/` with the translations so teammates share the link and last successful comparison. **Unlink** clears this saved state and keeps both copies of the translations. On Windows the editor remembers Google sign-in for each project in the current user’s Windows Credential Manager. Existing connected sessions are saved after recompilation. Reopen the same project and preview as usual. **Disconnect** removes its saved sign-in. On macOS and Linux the session lasts until Unity closes. If Google expires or revokes the grant, connect again.
+
+If either copy changes after preview or a request fails, preview again before retrying. Other people can still edit the sheet during Apply. Unity Undo affects local changes only.
+
+#### CSV
+
 - Export to CSV (for translation services)
-- Import from CSV with validation and a preview before applying
+- **Import CSV** opens a file for review. **Apply all changes** saves the reviewed changes.
 
 CSV targets the selected channel and content set. Use `Key,en,ru,...`; optional `SetId`, `EntryId`
 and `Description` columns identify the destination, retain identity across renames/moves, and carry notes.
@@ -393,7 +411,7 @@ Higher `Priority` wins if multiple renderers claim the same asset. The built-in 
 
 ### Custom Asset Type Filters
 
-The Assets tab dropdown is built from discovered `IAssetTypeFilter` implementations plus auto-generated filters for any type found in your tables. You usually don't need to write one — the auto-generator uses `ObjectNames.NicifyVariableName` for display names. But if you want a nicer name than the default (e.g. "UI Icons" instead of "Sprite"), implement the interface:
+Editor extensions can call `AssetTypeFilterRegistry.RefreshFromTables` to discover custom filters and generate filters for object types in their tables. Implement `IAssetTypeFilter` to supply a name and matching rules.
 
 ```csharp
 using System;
@@ -454,7 +472,7 @@ Implement `ILocalizationSourceProvider` in the game, register it by ID in `Local
 
 1. In **Settings**, create an independent Voice channel with `en` and a Chapter 1 content set. In **Channels → Voice**, choose **When needed** for Chapter 1. Subtitles can stay in Main.
 2. In **Content sets → Chapter 1 → Connect a source**, select `en` and **Addressables**. On first use, click **Install Addressables** and let Unity finish compiling. Choose **Create Addressables table** or select an existing table. Store Addressables tables outside Resources.
-3. Open **Assets**, select Voice and Chapter 1 at the top of the window, then add the voice key, assign the AudioClip and save. Select this entry on the **Localized Audio Clip** component next to the AudioSource.
+3. Open **Translations → Assets**, select Voice and Chapter 1 at the top of the window, then add the voice key, assign the AudioClip and save. Select this entry on the **Localized Audio Clip** component next to the AudioSource.
 4. Enable the object with **Localized Audio Clip**. It requests the chapter set and assigns the clip when ready. Other active bindings share the same set. Disabling the last consumer releases the set.
 
 To start loading before the first line, add **SimplyLocalize → Content Set Preloader** to the chapter root and select **Channel** and **Content set** in its Inspector. The preloader keeps the set available while enabled. For a loading screen that must wait, use `AcquireSetAsync` as shown above.

@@ -15,7 +15,7 @@ namespace SimplyLocalize.Editor.Windows
     {
         public LocalizationProjectConfig Config;
         public string Channel, Set;
-        public bool Initialized, Pending, ClearEmpty, IncludeSources;
+        public bool Initialized, Pending, ClearEmpty, IncludeSources, CsvMode;
         public string Csv;
     }
     [Serializable] internal sealed class ProjectAutoState

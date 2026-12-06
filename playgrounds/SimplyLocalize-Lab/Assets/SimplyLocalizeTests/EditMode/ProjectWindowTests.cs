@@ -72,6 +72,26 @@ namespace SimplyLocalize.Tests
             using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit);
         }
 
+        [Test] public void TranslationModesRememberTheirSearchAndProtectUnsavedInput()
+        {
+            window.ShowTab(0);
+            View<ProjectTranslationsView>().SelectEntry(entry);
+            Field<ToolbarSearchField>("textSearch").value = "hello";
+            Assert.That(Field<Button>("tabAssets"), Is.Null);
+            Click("assetsMode");
+            Assert.That(View<ProjectAssetsView>(), Is.Not.Null);
+            Field<ToolbarSearchField>("assetSearch").value = "logo";
+            Click("tabLanguages");
+            Click("tabTranslations");
+            Assert.That(Field<ToolbarSearchField>("assetSearch").value, Is.EqualTo("logo"));
+            Click("textMode");
+            Assert.That(View<ProjectTranslationsView>().SelectedEntryId, Is.EqualTo(entry));
+            Assert.That(Field<ToolbarSearchField>("textSearch").value, Is.EqualTo("hello"));
+            Field<TextField>("translation_en").value = "Unsaved";
+            Click("assetsMode");
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Unsaved"));
+        }
+
         [UnityTest] public IEnumerator CodeUsagesOpensProjectWideAndRenameFiltersTheSameView()
         {
             Assert.That(window.ShowTab(0), Is.True);
@@ -97,6 +117,8 @@ namespace SimplyLocalize.Tests
 
         [UnityTest] public IEnumerator ShortAndNormalWindowsKeepToolsControlsReadableAndReachable()
         {
+            label = new GameObject("Label", typeof(RectTransform), typeof(Text));
+            label.GetComponent<Text>().text = "Scene greeting";
             foreach (var size in new[] { new Vector2(700, 400), new Vector2(1100, 780) })
             foreach (int tab in new[] { 4, 5, 6 })
             {
@@ -110,7 +132,29 @@ namespace SimplyLocalize.Tests
                     Assert.That(status.worldBound.height, Is.GreaterThanOrEqualTo(24));
                     Assert.That(Field<VisualElement>("coverageRows").worldBound.yMin, Is.GreaterThanOrEqualTo(status.worldBound.yMax - 1));
                 }
-                var buttons = tab == 4 ? new[] { "refreshCoverage", "checkCodeKeys" } : tab == 5 ? new[] { "autoScan", "autoPreview", "autoApply", "autoCancel" }
+                if (tab == 6)
+                {
+                    Field<ToolbarToggle>("sheetsMode").value = true;
+                    for (int frame = 0; frame < 3; frame++) yield return null;
+                    Assert.That(Field<Button>("sheetsConnect").worldBound.height, Is.GreaterThanOrEqualTo(16));
+                    Field<ToolbarToggle>("csvMode").value = true;
+                    Assert.That(View<ProjectToolsView>().PreviewCsv("Key,en\nhello,Updated\n"), Is.True);
+                    for (int frame = 0; frame < 3; frame++) yield return null;
+                }
+                if (tab == 5)
+                {
+                    var auto = View<ProjectAutoLocalizeView>();
+                    Assert.That(auto.Scan(new[] { label }), Is.True);
+                    for (int frame = 0; frame < 3; frame++) yield return null;
+                    var preview = Field<Button>("autoPreview");
+                    page.ScrollTo(preview);
+                    for (int frame = 0; frame < 3; frame++) yield return null;
+                    Assert.That(preview.worldBound.height, Is.GreaterThanOrEqualTo(16));
+                    Assert.That(preview.worldBound.yMax, Is.LessThanOrEqualTo(page.contentViewport.worldBound.yMax + 1));
+                    Assert.That(auto.PreviewChanges(), Is.True);
+                    for (int frame = 0; frame < 3; frame++) yield return null;
+                }
+                var buttons = tab == 4 ? new[] { "refreshCoverage", "checkCodeKeys" } : tab == 5 ? new[] { "autoScan", "autoApply", "autoCancel" }
                     : new[] { "csvExport", "csvImport", "csvApply", "csvCancel" };
                 foreach (string name in buttons)
                 {
@@ -120,6 +164,8 @@ namespace SimplyLocalize.Tests
                     Assert.That(button.worldBound.yMin, Is.GreaterThanOrEqualTo(page.contentViewport.worldBound.yMin - 1), name);
                     Assert.That(button.worldBound.yMax, Is.LessThanOrEqualTo(page.contentViewport.worldBound.yMax + 1), name);
                 }
+                if (tab == 5) View<ProjectAutoLocalizeView>().ClearScan();
+                if (tab == 6) View<ProjectToolsView>().ClearPreview();
             }
             Assert.That(window.HasPendingChanges, Is.False);
         }

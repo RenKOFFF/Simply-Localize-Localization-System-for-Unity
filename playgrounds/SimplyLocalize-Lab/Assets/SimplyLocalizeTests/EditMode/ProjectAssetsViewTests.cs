@@ -35,7 +35,8 @@ namespace SimplyLocalize.Tests
             texture = new Texture2D(1, 1) { name = "Picture" }; AssetDatabase.CreateAsset(texture, root + "/Picture.asset");
             Table("en").Set("image", texture); Save(Table("en"));
             priorUndo = new HashSet<int>(Resources.FindObjectsOfTypeAll<LocalizationProjectUndo>().Select(r => r.GetInstanceID()));
-            host = ScriptableObject.CreateInstance<AssetHost>(); host.position = new Rect(100, 100, 900, 700); host.ShowUtility(); Open();
+            host = ScriptableObject.CreateInstance<AssetHost>(); host.ShowUtility();
+            host.position = new Rect(100, 100, 900, 700); Open();
         }
         [TearDown] public void Cleanup()
         {
@@ -51,6 +52,72 @@ namespace SimplyLocalize.Tests
             config.Sets[0].Sources.Single(s => s.Language == code).Sources.First(s => s.Kind == LocalizationSourceKind.AssetTable)));
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
         private void Click(string name) { var button = Field<Button>(name); Assert.That(button, Is.Not.Null); using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit); }
+        [Test] public void SearchFindsAssignedObjectAcrossTablesAndScopedAddWritesOnlyTheChosenTable()
+        {
+            LocalizationProjectAuthoring.CreateAssetTable(config, config.Sets[0].Id, "en");
+            view.Reload();
+            var source = config.Sets[0].Sources.Single(s => s.Language == "en").Sources.Last(s => s.Kind == LocalizationSourceKind.AssetTable);
+            var second = AssetDatabase.LoadAssetAtPath<LocalizationAssetTable>(new ResourcesEditorTextReader().ResolveSourceAssetPath(source));
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            // Saving while switching tables reloads the catalog before the selection is applied.
+            view.SelectEntry(entry);
+            Field<ObjectField>("asset_ru").value = texture;
+            library.CanChange = view.SaveChanges;
+            library.Pick(library.Library.Scopes.Single(s => s.Table != null && TranslationTableLibrary.Contains(s.Table, config.Sets[0].Id, "en", source)));
+            Assert.That(Table("ru").Get("image"), Is.EqualTo(texture));
+            Assert.That(library.Library.Scopes, Does.Contain(library.Scope));
+            Assert.That(Field<ListView>("assetEntries").itemsSource.Count, Is.Zero);
+            Assert.That(view.AddEntry("icons/new"), Is.True);
+            Assert.That(second.HasKey("icons/new"), Is.True);
+            Assert.That(Table("en").HasKey("icons/new"), Is.False);
+            Assert.That(Field<ListView>("assetEntries").itemsSource.Count, Is.EqualTo(2));
+            view.SearchQuery = "pIcTuRe";
+            Assert.That(Field<ListView>("assetEntries").itemsSource.Count, Is.EqualTo(1));
+            var search = new ChannelEntrySearch(config, config.MainChannelId, LocalizationEntryKind.Asset, null)
+                { AssetData = () => EditorProjectAssetData.Load(config) };
+            var match = search.Find("pIcTuRe").Single();
+            Assert.That(match.Entry.Id, Is.EqualTo(entry));
+            Assert.That(match.Language, Is.EqualTo("en"));
+            view.SelectEntry(entry);
+            view.SearchQuery = "";
+            Assert.That(library.Scope, Is.Null);
+            Assert.That(Field<ObjectField>("asset_en").value, Is.EqualTo(texture));
+        }
+
+        [Test] public void SearchLabelsOnlyMatchesFromOutsideTheSelectedTable()
+        {
+            string path = root + "/Resources/UI/ru/Badges.asset";
+            LocalizationProjectAuthoring.CreateAssetTable(config, config.Sets[0].Id, "ru", path);
+            var other = AssetDatabase.LoadAssetAtPath<LocalizationAssetTable>(path);
+            var badge = new Texture2D(1, 1) { name = "Badge" };
+            AssetDatabase.CreateAsset(badge, root + "/Badge.asset");
+            other.Set("image", badge); Save(other);
+            view.Reload();
+
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            var tables = library.Library.Tables;
+            var local = tables.Single(t => t.Addresses.ContainsKey("en"));
+            var foreign = tables.Single(t => t != local);
+            var list = Field<ListView>("assetEntries");
+            var row = list.makeItem();
+            void Expect(string query, string table)
+            {
+                view.SearchQuery = query;
+                Assert.That(list.itemsSource.Count, Is.EqualTo(1));
+                list.bindItem(row, 0);
+                var detail = row.Q<Label>("path").text;
+                if (table == null) Assert.That(detail, Does.Not.Contain(" · "));
+                else Assert.That(detail, Does.StartWith(table + " · "));
+            }
+
+            view.TablePath = local.Path;
+            Expect(badge.name, foreign.Path);
+            Expect(texture.name, null);
+            Expect(entry, null);
+            view.TablePath = null;
+            Expect(badge.name, null);
+        }
+
         [Test] public void AddingAnotherKeyClosesThePreviousSelectionBeforeReload()
         {
             Open();
@@ -70,6 +137,62 @@ namespace SimplyLocalize.Tests
             Undo.PerformUndo(); Assert.That(Table("ru").HasKey("picture"), Is.False); Assert.That(Field<TextField>("assetKey").value, Is.EqualTo("image"));
             Undo.PerformRedo(); Assert.That(Field<ObjectField>("asset_ru").value == texture, Is.True);
         }
+        [UnityTest] public IEnumerator PreviewLayoutsAdaptToWindowSizeAndKeepDraftsAndLayoutChoice()
+        {
+            host.position = new Rect(100, 100, 700, 600);
+            view.SelectEntry(entry);
+            var field = Field<ObjectField>("asset_en");
+            var preview = Field<IMGUIContainer>("assetPreview_en");
+            var portrait = new Texture2D(32, 128);
+            var landscape = new Texture2D(128, 32);
+            string pref = ProjectAssetsView.PreviewBesideFieldPref;
+            bool hadPreference = EditorPrefs.HasKey(pref);
+            bool previous = EditorPrefs.GetBool(pref);
+            try
+            {
+                Click("assetPreviewBelow");
+                field.value = portrait;
+                yield return null; yield return null;
+                float portraitHeight = preview.worldBound.height;
+                Assert.That(portraitHeight, Is.GreaterThanOrEqualTo(240));
+                Assert.That(preview.worldBound.yMin, Is.GreaterThanOrEqualTo(field.worldBound.yMax));
+                field.value = landscape;
+                yield return null; yield return null;
+                Assert.That(preview.worldBound.height, Is.LessThan(portraitHeight));
+                Assert.That(preview.worldBound.width, Is.GreaterThanOrEqualTo(field.worldBound.width - 4));
+                var sources = Field<Foldout>("assetSources");
+                sources.value = true;
+                host.position = new Rect(100, 100, 1100, 754);
+                Click("assetPreviewBeside");
+                yield return null; yield return null;
+                Assert.That(preview.worldBound.xMin, Is.GreaterThanOrEqualTo(field.worldBound.xMax));
+                Assert.That(preview.worldBound.height, Is.EqualTo(112).Within(1));
+                Assert.That(field.value, Is.EqualTo(landscape));
+                Assert.That(view.HasPendingChanges, Is.True);
+                Assert.That(sources.value, Is.True);
+
+                host.position = new Rect(100, 100, 700, 600);
+                yield return null; yield return null;
+                Assert.That(preview.worldBound.yMin, Is.GreaterThanOrEqualTo(field.worldBound.yMax));
+                Click("assetPreviewBelow");
+                field.value = portrait;
+                yield return null; yield return null;
+                Assert.That(preview.worldBound.height, Is.EqualTo(portraitHeight).Within(1));
+                Click("assetPreviewBeside");
+                view.Reload(true);
+                Open();
+                Assert.That(Field<Button>("assetPreviewBeside").ClassListContains("selected"), Is.True);
+                Assert.That(Field<Button>("assetPreviewBelow").ClassListContains("selected"), Is.False);
+            }
+            finally
+            {
+                if (hadPreference) EditorPrefs.SetBool(pref, previous);
+                else EditorPrefs.DeleteKey(pref);
+                view.Reload(true);
+                Object.DestroyImmediate(portrait); Object.DestroyImmediate(landscape);
+            }
+        }
+
         [Test] public void TypedPreviewUsesFallbackWithoutWritingDirectBindings()
         {
             var wrongType = ScriptableObject.CreateInstance<LocalizationAppearance>(); AssetDatabase.CreateAsset(wrongType, root + "/WrongType.asset");

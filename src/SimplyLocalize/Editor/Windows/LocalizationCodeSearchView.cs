@@ -35,7 +35,10 @@ namespace SimplyLocalize.Editor.Windows
         {
             void Find() => LocalizationEditorWindow.ShowCodeUsages(project, entry);
             key.AddManipulator(new ContextualMenuManipulator(e =>
-                e.menu.AppendAction("Find usages in C#", _ => Find())));
+            {
+                e.menu.AppendAction("Find usages in C#", _ => Find());
+                e.menu.AppendAction("Copy entry ID", _ => EditorGUIUtility.systemCopyBuffer = entry);
+            }));
             details.Add(key);
             var find = new Button(Find) { text = "Find usages in C#", name = "findCodeUsages",
                 tooltip = "Filter C# usages by the saved key: " + savedKey, style = { alignSelf = Align.FlexEnd } };

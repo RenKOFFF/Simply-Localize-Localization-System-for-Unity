@@ -14,9 +14,12 @@ namespace SimplyLocalize.Editor.Windows
         internal TranslationTableLibrary Library { get; private set; }
         internal TranslationTableLibrary.Scope Scope { get; private set; }
         internal event Action Changed;
+        internal Func<bool> CanChange;
+        private readonly bool showSingleTable;
 
-        internal TranslationLibraryView()
+        internal TranslationLibraryView(bool showSingleTable = false)
         {
+            this.showSingleTable = showSingleTable;
             name = "translationLibrary";
             scopes.Add(null);
             style.minWidth = 210;
@@ -30,25 +33,58 @@ namespace SimplyLocalize.Editor.Windows
 
         private static string Format(TranslationTableLibrary.Scope item) => item?.Path ?? "All tables";
 
+        internal string OutsideTable(ChannelEntrySearch.Match match)
+        {
+            var sources = match.Entry.Sources;
+            if (Scope == null || sources == null) return null;
+            if (match.Language != null)
+            {
+                if (!sources.TryGetValue(match.Language, out var source)) return null;
+                var owner = Library.Owner(match.Entry.SetId, match.Language, source);
+                return owner == null || Scope.Tables.Contains(owner) ? null : owner.Path;
+            }
+
+            // A key or ID match belongs to the current scope if any of its languages does.
+            var paths = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var source in sources)
+            {
+                var owner = Library.Owner(match.Entry.SetId, source.Key, source.Value);
+                if (owner == null) continue;
+                if (Scope.Tables.Contains(owner)) return null;
+                paths.Add(owner.Path);
+            }
+            return paths.Count == 0 ? null : string.Join(", ", paths);
+        }
+
         internal void Refresh(TranslationTableLibrary library)
         {
             var previous = Scope;
             Library = library;
             scopes.Clear(); scopes.Add(null); scopes.AddRange(library.Scopes);
-            var match = previous == null ? null : library.Scopes.FirstOrDefault(s => previous.Table == null
-                ? s.Table == null && s.Path == previous.Path
-                : s.Table?.SetId == previous.Table.SetId && s.Table.Provider == previous.Table.Provider && s.Table.Pattern == previous.Table.Pattern);
-            Scope = library.Tables.Count > 1 ? match : null;
+            Scope = showSingleTable || library.Tables.Count > 1 ? CurrentScope(previous) : null;
             picker.choices = scopes;
             picker.SetValueWithoutNotify(Scope);
-            style.display = library.Tables.Count > 1 ? DisplayStyle.Flex : DisplayStyle.None;
+            style.display = library.Tables.Count > (showSingleTable ? 0 : 1) ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private TranslationTableLibrary.Scope CurrentScope(TranslationTableLibrary.Scope previous) =>
+            previous == null ? null : Library.Scopes.FirstOrDefault(s => previous.Table == null
+                ? s.Table == null && s.Path == previous.Path
+                : s.Table?.SetId == previous.Table.SetId && s.Table.Provider == previous.Table.Provider && s.Table.Pattern == previous.Table.Pattern);
+
+        internal void ResetScope()
+        {
+            Scope = null;
+            picker.SetValueWithoutNotify(null);
         }
 
         internal void Pick(TranslationTableLibrary.Scope item)
         {
             if (Scope == item) return;
-            Scope = item;
-            picker.SetValueWithoutNotify(item);
+            if (CanChange != null && !CanChange()) { picker.SetValueWithoutNotify(Scope); return; }
+            // Saving a pending entry can refresh the catalog during CanChange.
+            Scope = CurrentScope(item);
+            picker.SetValueWithoutNotify(Scope);
             Changed?.Invoke();
         }
     }

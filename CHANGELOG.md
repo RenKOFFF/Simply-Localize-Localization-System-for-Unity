@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.3.0] — 2026-12-06
+
+- Sync a Resources text table with a Google Sheets worksheet from the Unity editor. Preview changes in both directions, resolve conflicting translations and preserve entry IDs on rename. On Windows, sign-in persists across editor restarts for the same project.
+- Switch between Text and Assets in Translations. Find asset entries by key or assigned object name, show previews below or beside language fields, and copy an entry ID from its context menu. Search results identify the source table when it differs from the selected table.
+- Review CSV imports in Tools before applying them. Auto Localize now groups scanning, preview and application into separate steps.
+
 ## [2.2.2] — 2026-12-03
 
 - Fixed compilation with spine-unity 4.0. Unity enables the optional Spine integration for spine-unity 4.1.x and 4.2.x. Core text localization works with other Spine versions and in projects without Spine.

@@ -7,6 +7,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -38,6 +39,25 @@ namespace SimplyLocalize.Tests
         }
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
         private void Click(string name) { var button = Field<Button>(name); using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit); }
+        [Test] public void ToolsShowsOnlyOneModeAndNoEmptyCsvReview()
+        {
+            Assert.That(Field<ToolbarToggle>("sheetsMode").value, Is.True);
+            Field<ToolbarToggle>("csvMode").value = true;
+            Assert.That(Field<VisualElement>("googleSheets").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(Field<ListView>("csvChanges").style.display.value, Is.EqualTo(DisplayStyle.None));
+            var detail = Field<TextField>("csvChangeDetail");
+            Assert.That(detail.style.display.value, Is.EqualTo(DisplayStyle.None));
+            view.PreviewCsv("Key,en\nhello,Updated\n");
+            Assert.That(detail.value, Does.Contain("Updated"));
+            Field<ToolbarToggle>("sheetsMode").value = true;
+            Field<ToolbarToggle>("csvMode").value = true;
+            Assert.That(detail.value, Does.Contain("Updated"));
+            Field<TextField>("csvKeyFilter").value = "absent";
+            Assert.That(Field<ListView>("csvChanges").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(detail.style.display.value, Is.EqualTo(DisplayStyle.None));
+            view.ClearPreview();
+            Assert.That(Field<Label>("csvSummary").style.display.value, Is.EqualTo(DisplayStyle.None));
+        }
         [Test] public void PreviewAndApplyButtonSaveNotesTranslationsAndLanguagesInOneUndo()
         {
             byte[] before = File.ReadAllBytes(source);
