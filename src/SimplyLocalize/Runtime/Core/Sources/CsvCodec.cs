@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
-namespace SimplyLocalize.Editor.Data
+namespace SimplyLocalize
 {
     internal static class CsvCodec
     {
-        internal static List<List<string>> ParseCsvLines(string csv, Action<float> progress = null)
+        internal static List<List<string>> ParseCsvLines(string csv, Action<float> progress = null, int maxRows = int.MaxValue, int maxColumns = int.MaxValue)
         {
             if (csv == null) throw new ArgumentNullException(nameof(csv));
             if (csv.Length > 0 && csv[0] == '\uFEFF') csv = csv.Substring(1);
@@ -19,6 +19,7 @@ namespace SimplyLocalize.Editor.Data
             {
                 if ((i & 65535) == 0) progress?.Invoke((float)i / csv.Length);
                 char c = csv[i];
+                if (rows.Count >= maxRows || row.Count >= maxColumns) throw new FormatException("CSV exceeds the table limits.");
                 if (quoted)
                 {
                     if (c == '"')

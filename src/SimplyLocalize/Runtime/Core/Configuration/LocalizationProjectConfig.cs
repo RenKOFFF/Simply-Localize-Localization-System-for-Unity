@@ -5,6 +5,8 @@ using UnityEngine;
 
 namespace SimplyLocalize
 {
+    internal enum SheetUpdateMode { Off, Background, WaitAtStartup }
+
     /// <summary>Lightweight project definitions. No active language, loaded assets or player preferences.</summary>
     [CreateAssetMenu(fileName = "SimplyLocalizeSettings", menuName = "SimplyLocalize/Project Configuration")]
     public sealed class LocalizationProjectConfig : ScriptableObject
@@ -12,6 +14,16 @@ namespace SimplyLocalize
         public const string StartupResourcePath = "SimplyLocalizeSettings";
         [SerializeField] private bool _autoInitialize;
         [SerializeField] private bool _autoDetectLanguage;
+        [UnityEngine.Serialization.FormerlySerializedAs("DownloadPlayerTranslations")]
+        [SerializeField, HideInInspector] private bool _downloadSheets;
+        [UnityEngine.Serialization.FormerlySerializedAs("WaitForFirstSheetDownload")]
+        [SerializeField, HideInInspector] private bool _waitForSheets;
+        internal SheetUpdateMode SheetUpdates
+        {
+            get => !_downloadSheets ? SheetUpdateMode.Off : _waitForSheets ? SheetUpdateMode.WaitAtStartup : SheetUpdateMode.Background;
+            set { _downloadSheets = value != SheetUpdateMode.Off; _waitForSheets = value == SheetUpdateMode.WaitAtStartup; }
+        }
+        [SerializeField, HideInInspector] internal List<PlayerSheetLink> PlayerSheets = new();
         [SerializeField] private List<LocalizationLanguageDefinition> _languages = new();
         [SerializeField] private List<LocalizationChannelDefinition> _channels = new();
         [SerializeField] private List<LocalizationContentSet> _sets = new();

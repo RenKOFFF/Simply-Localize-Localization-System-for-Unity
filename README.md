@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.3.0**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.3.1**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.3.0"
+    "com.renkoff.simply-localize": "2.3.1"
   }
 }
 ```
@@ -145,11 +145,19 @@ After an assembly reload, scan/CSV input is retained but a fresh preview is requ
 1. Enable the Google Sheets API in your Google Cloud project, configure the OAuth consent screen and create a **Desktop app** OAuth client. If the app is in testing, add the translator's Google account as a test user. Download the client JSON and keep it outside the Unity project. [Google setup guide](https://developers.google.com/workspace/guides/create-credentials#desktop-app)
 2. Open **Tools → Google Sheets**, choose the Resources text table in the current channel and set, paste the URL of the worksheet tab (including `gid`) and click **Save link**. Click **Connect Google account**, select the client JSON and sign in with an account that can edit the spreadsheet.
 3. Start with an empty worksheet or use a header such as `EntryId | Key | en | ru` (one heading per cell). Format managed columns as **Plain text** when entering values such as `001`. For a new key, leave `EntryId` blank. To rename an existing key, keep its ID. Other columns can hold translator notes.
-4. Click **Preview sync**. The **Direction** column shows **To Google Sheets** for uploads and **To Unity** for downloads. Select a change to compare both values. If both sides changed the same translation, choose the version to keep. Review row removals as well, then click **Apply sync**.
+4. Click **Compare with Unity**. The **Direction** column shows **To Google Sheets** for uploads and **To Unity** for downloads. Select a change to compare both values. If both sides changed the same translation, choose the version to keep. Review row removals as well, then click **Apply sync**.
 
 Commit `ProjectSettings/SimplyLocalize/GoogleSheets/` with the translations so teammates share the link and last successful comparison. **Unlink** clears this saved state and keeps both copies of the translations. On Windows the editor remembers Google sign-in for each project in the current user’s Windows Credential Manager. Existing connected sessions are saved after recompilation. Reopen the same project and preview as usual. **Disconnect** removes its saved sign-in. On macOS and Linux the session lasts until Unity closes. If Google expires or revokes the grant, connect again.
 
 If either copy changes after preview or a request fails, preview again before retrying. Other people can still edit the sheet during Apply. Unity Undo affects local changes only.
+
+**Working and release worksheets.** Choose the Unity table under **Text table**. **Working worksheet → Compare with Unity** previews changes in both directions. A working link is sufficient for bundled translations. For live updates, link the tab containing approved translations under **Release worksheet**. Link each participating table once. Battle and Items can be tabs in the same spreadsheet. **Apply sync** fills the working tab, and **Publish… → Publish selected** fills the release tab from saved Unity translations. **More** can create a release file or add a tab to an existing spreadsheet.
+
+**Release access.** Under **Release worksheet**, the editable field shows the file or publication ID and its tab ID. Use **Copy** for the full link or either ID. Paste a full URL, a short HTTPS redirect link, or `fileID#gid=123`. For an already linked file, `gid=123` is enough. Click **Apply link**. Unity checks that the game can read the translations without signing in. With editor access to the release tab you can also use **Publish…** to review and send changes. Sharing a spreadsheet as *Anyone with the link → Viewer* exposes all tabs. To read directly from the working tab, choose **More → Use working worksheet** and apply the link. Saved edits on that tab become available to players immediately.
+
+**Publish one tab as CSV.** In Google Sheets choose **File → Share → Publish to web**, select the **Battle** tab and **CSV**, then click **Publish**. Paste the resulting URL into **Release link** and click **Apply link**. The game reads the published tab. To publish from Unity as well, choose **Enable publishing…**, paste the editable link from the same tab, and click **Apply link**. [Google instructions](https://support.google.com/docs/answer/183965)
+
+**Google Sheets updates** applies project-wide. **Off** uses bundled translations with no worksheet requests. **In background** uses local text immediately and stages a validated download for the next launch. **Wait at every launch** checks Google even with a warm cache and uses the fresh translation in the same session. Startup tables share a three-second network budget. Failure falls back to compatible cached text, then the build. On-demand sets check their tables on first use in each session.
 
 #### CSV
 

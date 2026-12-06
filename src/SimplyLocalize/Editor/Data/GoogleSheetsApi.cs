@@ -41,19 +41,48 @@ namespace SimplyLocalize.Editor.Data
         internal Task<JObject> Write(GoogleWorksheet target, JArray requests, CancellationToken ct) =>
             Post(target, "batchUpdate", new JObject { ["requests"] = requests }, ct);
 
-        private async Task<JObject> Post(GoogleWorksheet target, string method, JObject body, CancellationToken ct)
+        internal async Task<int> FindTab(string document, string title, CancellationToken ct)
+        {
+            var filter = new JObject { ["a1Range"] = "'" + title.Replace("'", "''") + "'!A1" };
+            var result = await Post("/" + document + ":getByDataFilter?fields=sheets(properties(sheetId,title))",
+                new JObject { ["dataFilters"] = new JArray(filter) }, ct);
+            var sheet = result["sheets"]?.Children().SingleOrDefault(s => (string)s["properties"]?["title"] == title);
+            return (int?)sheet?["properties"]?["sheetId"] ?? throw new FormatException("Copy the link from the specific worksheet tab.");
+        }
+
+        internal async Task<GoogleWorksheet> CreateRelease(string title, string worksheet, CancellationToken ct)
+        {
+            var body = new JObject { ["properties"] = new JObject { ["title"] = title },
+                ["sheets"] = new JArray(new JObject { ["properties"] = new JObject { ["title"] = worksheet } }) };
+            var result = await Post("", body, ct);
+            return new GoogleWorksheet("https://docs.google.com/spreadsheets/d/" + (string)result["spreadsheetId"]
+                + "/edit#gid=" + (int)result["sheets"][0]["properties"]["sheetId"]);
+        }
+
+        internal async Task<GoogleWorksheet> AddReleaseTab(GoogleWorksheet file, string title, CancellationToken ct)
+        {
+            var result = await Write(file, new JArray(new JObject { ["addSheet"] = new JObject {
+                ["properties"] = new JObject { ["title"] = title } } }), ct);
+            return new GoogleWorksheet("https://docs.google.com/spreadsheets/d/" + file.Document
+                + "/edit#gid=" + (int)result["replies"][0]["addSheet"]["properties"]["sheetId"]);
+        }
+
+        private Task<JObject> Post(GoogleWorksheet target, string method, JObject body, CancellationToken ct) =>
+            Post("/" + target.Document + ":" + method, body, ct);
+
+        private async Task<JObject> Post(string path, JObject body, CancellationToken ct)
         {
             if (grant.NeedsRefresh) await Refresh(null, ct);
             string token = grant.AccessToken;
             if (string.IsNullOrEmpty(token)) throw SignInRequired();
-            using var first = await Send(target, method, body, token, ct);
+            using var first = await Send(path, body, token, ct);
             if (first.StatusCode != HttpStatusCode.Unauthorized) return await ReadResult(first);
 
             // Only replay a request explicitly rejected by Google for authentication.
             await Refresh(token, ct);
             token = grant.AccessToken;
             if (string.IsNullOrEmpty(token)) throw SignInRequired();
-            using var retry = await Send(target, method, body, token, ct);
+            using var retry = await Send(path, body, token, ct);
             if (retry.StatusCode == HttpStatusCode.Unauthorized)
             {
                 if (token == grant.AccessToken) InvalidateGrant();
@@ -62,9 +91,9 @@ namespace SimplyLocalize.Editor.Data
             return await ReadResult(retry);
         }
 
-        private async Task<HttpResponseMessage> Send(GoogleWorksheet target, string method, JObject body, string token, CancellationToken ct)
+        private async Task<HttpResponseMessage> Send(string path, JObject body, string token, CancellationToken ct)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "https://sheets.googleapis.com/v4/spreadsheets/" + target.Document + ":" + method);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://sheets.googleapis.com/v4/spreadsheets" + path);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json");
             return await http.SendAsync(request, ct);

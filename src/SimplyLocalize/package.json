@@ -1,6 +1,6 @@
 {
   "name": "com.renkoff.simply-localize",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "displayName": "Simply Localize",
   "description": "Localize text and Unity assets with independent language channels, on-demand content sets, plural rules, and per-language typography.",
   "unity": "2021.3",
@@ -9,6 +9,7 @@
     "com.unity.textmeshpro": "3.0.9",
     "com.unity.nuget.newtonsoft-json": "3.2.1",
     "com.unity.modules.audio": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0",
     "com.unity.modules.uielements": "1.0.0"
   },
   "keywords": [

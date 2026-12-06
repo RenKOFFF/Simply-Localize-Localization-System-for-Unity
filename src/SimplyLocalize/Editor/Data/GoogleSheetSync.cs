@@ -19,10 +19,10 @@ namespace SimplyLocalize.Editor.Data
         internal GoogleWorksheet Target { get; private set; }
         internal JObject Baseline { get; private set; } = new();
 
-        internal GoogleSheetBinding(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table)
+        internal GoogleSheetBinding(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table, bool release = false)
         {
             string key = string.Join("\n", AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(config)), channel, table.SetId, table.Provider, table.Pattern);
-            Path = DirectoryName + "/" + GoogleWorksheet.Hash(key) + ".json";
+            Path = (release ? DirectoryName + "/Release" : DirectoryName) + "/" + GoogleWorksheet.Hash(key) + ".json";
             before = EditorFileTransaction.Read(Path);
             if (before == null) return;
             var saved = GoogleSheetsApi.Parse(Encoding.UTF8.GetString(before));
@@ -33,8 +33,9 @@ namespace SimplyLocalize.Editor.Data
         internal void Link(GoogleWorksheet target)
         {
             if (target.Url == Target?.Url) return;
-            if (Directory.Exists(DirectoryName))
-                foreach (string file in Directory.GetFiles(DirectoryName, "*.json"))
+            string directory = System.IO.Path.GetDirectoryName(Path);
+            if (Directory.Exists(directory))
+                foreach (string file in Directory.GetFiles(directory, "*.json"))
                     if (System.IO.Path.GetFullPath(file) != System.IO.Path.GetFullPath(Path) &&
                         (string)GoogleSheetsApi.Parse(File.ReadAllText(file))["worksheet"] == target.Url)
                         throw new InvalidOperationException("This worksheet is already linked to another table in this project.");
@@ -44,7 +45,7 @@ namespace SimplyLocalize.Editor.Data
         internal void CheckCurrent()
         {
             if (!EditorFileTransaction.Equal(before, EditorFileTransaction.Read(Path)))
-                throw new InvalidOperationException("The saved binding changed. Reopen this table and preview again.");
+                throw new InvalidOperationException("Worksheet settings changed. Preview the changes again.");
         }
 
         internal void Unlink()
@@ -100,7 +101,9 @@ namespace SimplyLocalize.Editor.Data
             return new GoogleSheetSync(config, channel, table, binding, api, response);
         }
 
-        private JObject ReadLocal()
+        private JObject ReadLocal() => ReadLocal(config, channel, table, languages);
+
+        internal static JObject ReadLocal(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table, string[] languages)
         {
             var library = new TranslationTableLibrary(config, channel, onlySet: table.SetId);
             var current = library.Tables.SingleOrDefault(t => t.Provider == table.Provider && t.Pattern == table.Pattern);

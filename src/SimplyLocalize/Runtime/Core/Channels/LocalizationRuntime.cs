@@ -19,6 +19,7 @@ namespace SimplyLocalize
             internal string[] Channels;
         }
         private readonly LocalizationRuntimeDefinition definition;
+        private readonly PlayerSheetUpdates sheets;
         private LocalizationSourceRegistry sources;
         private CancellationTokenSource sourceChange;
         private readonly LocalizationRuntimeOptions options;
@@ -46,10 +47,16 @@ namespace SimplyLocalize
 
         public LocalizationRuntime(LocalizationProjectConfig config, LocalizationSourceRegistry providers = null, LocalizationRuntimeOptions options = null,
             ILocalizationTextFormatter formatter = null)
+            : this(config, providers, options, formatter, null, null) { }
+
+        internal LocalizationRuntime(LocalizationProjectConfig config, LocalizationSourceRegistry providers, LocalizationRuntimeOptions options,
+            ILocalizationTextFormatter formatter, Func<string, System.Diagnostics.Stopwatch, CancellationToken, Task<string>> fetchSheet, string sheetCache)
         {
             definition = new LocalizationRuntimeDefinition(config);
             sources = (providers ?? new LocalizationSourceRegistry()).Copy();
             this.options = (options ?? new LocalizationRuntimeOptions()).Copy();
+            if (config.SheetUpdates != SheetUpdateMode.Off && config.PlayerSheets?.Count > 0)
+                sheets = new PlayerSheetUpdates(config, this.options, fetchSheet, sheetCache);
             ownsFormatter = formatter == null;
             Formatter = formatter ?? new LocalizationMessageFormatter(this.options.MaxTemplates);
             ChannelIds = Array.AsReadOnly(definition.Channels.Keys.ToArray());
@@ -102,6 +109,7 @@ namespace SimplyLocalize
                 Exception failure = null;
                 try
                 {
+                    if (sheets != null) await sheets.Prepare((channel, set) => active[channel].ContainsKey(set), linked.Token);
                     foreach (var channel in definition.Channels.Values)
                     {
                         string requested = groups[channel.Id] == groups[MainChannelId] ? language : channel.DefaultLanguage;
@@ -110,6 +118,7 @@ namespace SimplyLocalize
                     Check(linked.Token);
                     foreach (var pair in prepared) current.Add(pair.Key, pair.Value);
                     prepared.Clear(); IsInitialized = true;
+                    sheets?.StartRefresh(lifetime.Token);
                     Notify(ChannelIds);
                 }
                 catch (Exception error) { failure = error; throw; }
@@ -239,6 +248,7 @@ namespace SimplyLocalize
                         try { Check(linked.Token); }
                         catch { await candidate.ReleaseOwner(); throw; }
                         active[channel.Id].Add(setId, 1); current[channel.Id] = new(candidate);
+                        sheets?.StartRefresh(lifetime.Token);
                         Notify(Array.AsReadOnly(new[] { channel.Id })); await ReleaseAfterCommit(new[] { before });
                     }
                     result = new LocalizationSetLease(() => ReleaseSet(channel.Id, setId));
@@ -278,6 +288,7 @@ namespace SimplyLocalize
             try
             {
                 string[] chain = channel.Chain(before.RequestedLanguage);
+                if (sheets != null) await sheets.Prepare((c, s) => c == channel.Id && s == setId, token);
                 sets.Add(setId, await PrepareSet(channel, definition.Sets[setId], before.RequestedLanguage, chain, token));
                 if (before.Sets.Count == 0) await PrepareAppearances(channel, before.RequestedLanguage, chain, appearances, token);
                 return new(channel.Id, before.RequestedLanguage, chain[0], channel.DefaultSetId, sets, appearances);
@@ -312,6 +323,7 @@ namespace SimplyLocalize
             LocalizationSourceRegistry providers = null)
         {
             var result = new LocalizationPreparedSet();
+            var updates = sheets?.ForSet(channel.Id, set.Id, requested);
             long textEntries = 0, assetEntries = 0, textCharacters = 0;
             try
             {
@@ -329,6 +341,8 @@ namespace SimplyLocalize
                         textCharacters += lease.Data.Text.Sum(p => (long)p.Key.Length + (p.Value?.Length ?? 0));
                         if (textEntries > options.MaxTextEntries || assetEntries > options.MaxAssetEntries || textCharacters > options.MaxTextCharacters)
                             throw new InvalidOperationException("Content set exceeds configured limits: " + set.Id);
+                        if (updates != null && source.Kind == LocalizationSourceKind.TextTable)
+                            updates.AddSource(language, source, lease.Data.Text);
                         foreach (var pair in lease.Data.Text.Where(p => set.Keys.TryGetValue(p.Key, out var kind) && kind == LocalizationEntryKind.Text))
                         {
                             if (!seen.Add(pair.Key)) throw new InvalidOperationException("Multiple sources define the same key in one set/language: " + pair.Key);
@@ -345,6 +359,7 @@ namespace SimplyLocalize
                         }
                     }
                 }
+                updates?.Apply(result.Text, textEntries, textCharacters);
                 return result;
             }
             catch (Exception error)
@@ -417,6 +432,7 @@ namespace SimplyLocalize
                 try
                 {
                     try { await Task.WhenAll(operations.ToArray()); } catch { /* Each operation keeps its own failure. */ }
+                    if (sheets != null) await sheets.Drain();
                     var owners = current.Values.ToArray(); current.Clear(); IsInitialized = false;
                     Changed = null;
                     await ReleaseOwners(owners);

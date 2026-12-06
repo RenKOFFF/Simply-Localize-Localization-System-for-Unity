@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 
 namespace SimplyLocalize.Editor.Data
@@ -14,15 +16,47 @@ namespace SimplyLocalize.Editor.Data
         internal readonly int Gid;
         internal GoogleWorksheet(string url)
         {
-            if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u) || u.Scheme != "https" || u.Host != "docs.google.com")
-                throw new FormatException("Paste the Google Sheets URL for the worksheet.");
-            var doc = Regex.Match(u.AbsolutePath, @"^/spreadsheets/(?:u/\d+/)?d/([a-zA-Z0-9_-]+)(?:/|$)");
-            var gid = Regex.Match(u.Fragment + u.Query, @"[?#&]gid=(\d+)(?=[&#?]|$)");
-            if (!doc.Success || !gid.Success || !int.TryParse(gid.Groups[1].Value, out Gid))
-                throw new FormatException("Copy the worksheet tab URL including its numeric gid.");
-            Document = doc.Groups[1].Value;
+            var address = WorksheetAddress.Parse(url);
+            if (address.Published) throw new FormatException("Use an editable tab link for publishing.");
+            Document = address.Document;
+            Gid = address.Gid ?? throw new FormatException("Copy the tab link including gid.");
         }
         internal string Url => "https://docs.google.com/spreadsheets/d/" + Document + "/edit#gid=" + Gid;
+        private static readonly HttpClient RedirectClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            { Timeout = TimeSpan.FromSeconds(8) };
+
+        internal static async Task<WorksheetAddress> Resolve(string input, string current, string tableName,
+            GoogleSheetsApi session, CancellationToken token, HttpClient redirects = null)
+        {
+            string value = input.Trim();
+            // Resolve redirects only when applying a link in the editor. Player downloads go directly to Google.
+            if (!value.Contains("://") && value.Split('/')[0].Contains(".")) value = "https://" + value;
+            for (int i = 0; Uri.TryCreate(value, UriKind.Absolute, out var from) && from.Host.Length > 0 && from.Host != "docs.google.com"; i++)
+            {
+                if (i == 5 || from.Scheme != "https" || !from.IsDefaultPort || from.UserInfo.Length != 0
+                    || from.HostNameType != UriHostNameType.Dns || !from.Host.Contains(".") || from.IsLoopback)
+                    throw new FormatException("Use an HTTPS link to a Google Sheets tab.");
+                using var request = new HttpRequestMessage(HttpMethod.Get, from);
+                using var response = await (redirects ?? RedirectClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                int code = (int)response.StatusCode;
+                var location = response.Headers.Location;
+                if (code < 300 || code >= 400 || location == null || !Uri.TryCreate(from, location, out var next))
+                    throw new FormatException("This link does not redirect to Google Sheets. Copy the tab link.");
+                value = next.AbsoluteUri + (next.Fragment.Length == 0 ? from.Fragment : "");
+            }
+            var address = WorksheetAddress.Parse(value, current);
+            if (address.Gid.HasValue || address.Published) return address;
+            if (!string.IsNullOrEmpty(current))
+            {
+                var old = WorksheetAddress.Parse(current);
+                if (old.Document == address.Document && old.Published == address.Published && old.Gid.HasValue)
+                    return WorksheetAddress.Parse(value + (value.Contains("#") ? "&" : "#") + "gid=" + old.Gid.Value, current);
+            }
+            if (session == null) throw new FormatException("Copy the tab link including gid, or connect Google to find the tab by name.");
+            int gid = await session.FindTab(address.Document, tableName, token);
+            return WorksheetAddress.Parse(address.DocumentUrl + (address.IsCsv ? "/export" : "/edit") + "#gid=" + gid);
+        }
+
         internal static string Hash(string text)
         {
             using var sha = SHA256.Create();

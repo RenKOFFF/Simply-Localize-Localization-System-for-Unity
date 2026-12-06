@@ -12,6 +12,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -73,9 +74,14 @@ namespace SimplyLocalize.Tests
                 var google = tools.Q<GoogleSheetsView>("googleSheets");
                 Assert.That(google.style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 Assert.That(tools.Q("csvTools").style.display.value, Is.EqualTo(DisplayStyle.None));
-                tools.Q<Foldout>("worksheetLink").value = true;
+                var mode = tools.Q<PopupField<string>>("sheetUpdateMode");
+                Assert.That(mode.value, Is.EqualTo("Off"));
+                mode.index = 1; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.Background));
+                mode.index = 2; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.WaitAtStartup));
+                mode.index = 0; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.Off));
+                Assert.That(tools.Q<Foldout>("worksheetLink"), Is.Null);
                 var field = tools.Q<TextField>("sheetsUrl");
-                Assert.That(field.value, Is.EqualTo(url));
+                Assert.That(field.value, Is.EqualTo(binding.Target.Document + "#gid=17"));
                 void Click(string name)
                 {
                     var button = tools.Q<Button>(name);
@@ -212,7 +218,189 @@ namespace SimplyLocalize.Tests
             Assert.Throws<FormatException>(() => Preview());
         }
 
-        // Emulates only the two Sheets v4 operations sent by the production HTTP client.
+        [Test] public void ReleaseAccessExplainsSameFileAndDirectTab()
+        {
+            var host = ScriptableObject.CreateInstance<SheetsHost>();
+            try
+            {
+                host.ShowUtility();
+                var view = new PlayerSheetSettingsView(config, config.MainChannelId);
+                host.rootVisualElement.Add(view);
+                view.Select(table);
+                Assert.That(view.Q("publishingOptions").style.display.value, Is.EqualTo(DisplayStyle.None));
+                var menu = view.Q<ToolbarMenu>("releaseActions").menu;
+                var field = view.Q<TextField>("playerSheetUrl");
+                menu.MenuItems().OfType<DropdownMenuAction>().Single(a => a.name == "Use working worksheet").Execute();
+                Assert.That(field.value, Is.EqualTo(binding.Target.Document + "#gid=17"));
+                Assert.That(new GoogleSheetBinding(config, config.MainChannelId, table, release: true).Target, Is.Null);
+                Assert.That(view.Q<Label>("releaseSharing").text, Does.Contain("already").Or.Contain("immediately"));
+                Assert.IsFalse(view.Q<Button>("sheetsPublish").enabledSelf);
+                field.value = field.value.Replace("#gid=17", "#gid=18");
+                Assert.That(view.Q<Label>("releaseSharing").text, Does.Contain("Both tabs"));
+                field.value = "https://docs.google.com/spreadsheets/d/separate/edit#gid=17";
+                Assert.That(view.Q<Label>("releaseSharing").text, Is.Empty);
+            }
+            finally { host.Close(); }
+        }
+
+        [Test] public void ReleaseLinkSwitchesBetweenPublishedCsvAndEditableTab()
+        {
+            const string csv = "https://docs.google.com/spreadsheets/d/e/test/pub?gid=1849636313&single=true&output=csv";
+            const string tab = "https://docs.google.com/spreadsheets/d/separate/edit#gid=1849636313";
+            string response = $"EntryId,Key,en,ru\n{id},{key},Play,Играть";
+            var host = ScriptableObject.CreateInstance<SheetsHost>();
+            GoogleSheetBinding Release() => new GoogleSheetBinding(config, config.MainChannelId, table, release: true);
+            try
+            {
+                host.ShowUtility();
+                var view = new PlayerSheetSettingsView(config, config.MainChannelId, (u, w, t) => Task.FromResult(response));
+                host.rootVisualElement.Add(view); view.Select(table);
+                var field = view.Q<TextField>("playerSheetUrl");
+                var options = view.Q("publishingOptions");
+                var publish = view.Q<Button>("sheetsPublish");
+                void Check() => view.Check().GetAwaiter().GetResult();
+                void Configure()
+                {
+                    var button = view.Q<Button>("configurePublishing");
+                    using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit);
+                    Assert.That(options.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+                }
+
+                field.value = binding.Target.Url; Check();
+                Assert.That(Release().Target.Url, Is.EqualTo(binding.Target.Url));
+                field.value = csv;
+                string valid = response; response = "invalid"; Check();
+                Assert.That(view.Q<Label>("playerSheetStatus").text, Does.Not.Contain("https://"));
+                Assert.That(Release().Target.Url, Is.EqualTo(binding.Target.Url));
+                Assert.That(config.PlayerSheets.Single().Url, Is.EqualTo(PlayerSheetLink.CsvUrl(binding.Target.Url)));
+                response = valid; Check();
+                Assert.That(Release().Target, Is.Null);
+                Assert.That(config.PlayerSheets.Single().Url, Is.EqualTo(PlayerSheetLink.CsvUrl(csv)));
+                view.Select(table);
+                Assert.That(field.value, Is.EqualTo("e/test#gid=1849636313"));
+                field.Focus();
+                Assert.That(field.value, Is.EqualTo("e/test#gid=1849636313"));
+                Assert.That(field.label, Is.EqualTo("Release CSV"));
+                Assert.That(view.Q<ToolbarMenu>("playerSheetUrlCopy").enabledSelf, Is.True);
+                Assert.That(options.style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(publish.style.display.value, Is.EqualTo(DisplayStyle.None));
+
+                Configure();
+                var writer = view.Q<TextField>("publishingUrl"); writer.value = binding.Target.Url; Check();
+                Assert.That(view.Q<Label>("playerSheetStatus").text, Does.Contain("1849636313").And.Contain("17"));
+                Assert.That(Release().Target, Is.Null);
+                writer.value = tab; Check();
+                Assert.That(Release().Target.Url, Is.EqualTo(tab));
+                Assert.That(config.PlayerSheets.Single().Url, Is.EqualTo(PlayerSheetLink.CsvUrl(csv)));
+                view.Select(table); Check();
+                Assert.That(options.style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(publish.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+                Assert.That(Release().Target.Url, Is.EqualTo(tab));
+
+                field.value = binding.Target.Url; Check();
+                Assert.That(Release().Target.Url, Is.EqualTo(binding.Target.Url));
+                Assert.That(config.PlayerSheets.Single().Url, Is.EqualTo(PlayerSheetLink.CsvUrl(binding.Target.Url)));
+                Assert.That(server.Writes, Is.Zero);
+            }
+            finally
+            {
+                host.Close();
+                var release = Release();
+                if (release.Target != null) release.Unlink();
+            }
+        }
+
+        [Test] public void PublishAfterSyncReadsCurrentBindingsInTheSameView()
+        {
+            var release = new GoogleSheetBinding(config, config.MainChannelId, table, release: true);
+            release.Link(new GoogleWorksheet("another#gid=17"));
+            try
+            {
+                var view = new PlayerSheetSettingsView(config, config.MainChannelId);
+                view.Select(table);
+                Apply(Preview()); // The working tab saves its baseline through a separate binding instance.
+                SetText("ru", "Новое значение");
+                view.Preview(api, default).GetAwaiter().GetResult();
+                Assert.That(view.Q<ListView>("releaseChanges").itemsSource.Count, Is.EqualTo(1));
+                Assert.That(view.Q<Label>("releaseChangeDetail").text, Does.Contain("Играть").And.Contain("Новое значение"));
+                var address = view.Q<TextField>("playerSheetUrl");
+                Assert.That(address.value, Is.EqualTo("another#gid=17"));
+                Assert.That(address.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            }
+            finally { release.Unlink(); }
+        }
+
+        private sealed class ShortLinkHandler : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
+            {
+                Assert.That(req.Headers.Authorization, Is.Null);
+                var result = new HttpResponseMessage(HttpStatusCode.Redirect);
+                result.Headers.Location = new Uri("https://docs.google.com/spreadsheets/d/e/test/pub?output=csv");
+                return Task.FromResult(result);
+            }
+        }
+
+        [Test] public void ResolvesShortUrlBeforeCheckingOrSavingTheRelease()
+        {
+            using var redirects = new HttpClient(new ShortLinkHandler());
+            var target = GoogleWorksheet.Resolve("https://short.example/test#gid=17", null, "Battle", null, default, redirects).GetAwaiter().GetResult();
+            Assert.That(target.DownloadUrl, Is.EqualTo("https://docs.google.com/spreadsheets/d/e/test/pub?output=csv&single=true&gid=17"));
+            var tab = GoogleWorksheet.Resolve("gid=12", binding.Target.Url, "Battle", null, default).GetAwaiter().GetResult();
+            Assert.That(tab.Document, Is.EqualTo(binding.Target.Document));
+            Assert.That(tab.Gid, Is.EqualTo(12));
+        }
+
+        [Test] public void FileIdAloneLooksUpTheSelectedTableByName()
+        {
+            var address = GoogleWorksheet.Resolve("some-file", null, "Battle's items", api, default).GetAwaiter().GetResult();
+            Assert.That(address.DownloadUrl, Is.EqualTo("https://docs.google.com/spreadsheets/d/some-file/export?format=csv&gid=42"));
+            Assert.That(server.Writes, Is.Zero);
+        }
+
+        [Test] public void CreateReleaseFileAndAddTabReuseTheDocument()
+        {
+            var first = api.CreateRelease("Release", "Battle", default).GetAwaiter().GetResult();
+            Assert.That(first.Document, Is.EqualTo("new-release")); Assert.That(first.Gid, Is.EqualTo(17));
+            var next = api.AddReleaseTab(first, "Items", default).GetAwaiter().GetResult();
+            Assert.That(next.Document, Is.EqualTo(first.Document)); Assert.That(next.Gid, Is.EqualTo(21));
+        }
+
+        [Test] public void PublicationPreviewsOnlySelectedReleaseChangesAndRejectsStaleData()
+        {
+            var release = new GoogleSheetBinding(config, config.MainChannelId, table, release: true);
+            release.Link(binding.Target);
+            GoogleSheetPublication Review() => GoogleSheetPublication.Preview(config, config.MainChannelId, table,
+                binding, release, api, default).GetAwaiter().GetResult();
+            try
+            {
+                Assert.Throws<InvalidOperationException>(() => Review());
+                binding.Unlink();
+                var first = Review();
+                Assert.That(first.Diff.Changes.Single().Key, Is.EqualTo(key));
+                Assert.That(server.Writes, Is.Zero);
+                first.Apply(default).GetAwaiter().GetResult();
+                server.Set(1, 2, "Old"); server.Set(1, 3, "Прежде");
+                var stale = Review();
+                server.Set(1, 3, "Правка");
+                Assert.Throws<InvalidOperationException>(() => stale.Apply(default).GetAwaiter().GetResult());
+                var next = Review();
+                var view = new PlayerSheetSettingsView(config, config.MainChannelId);
+                view.Select(table); view.ShowPublication(next);
+                Assert.That(view.Q<ListView>("releaseChanges").itemsSource.Count, Is.EqualTo(2));
+                Assert.That(view.Q<Label>("releaseChangeDetail").text, Does.Contain("Old").And.Contain("Play"));
+                Assert.That(view.Q<Button>("releaseApply").text, Does.Contain("(2)"));
+                next.Diff.Changes.Single(d => d.Column == "ru").Choice = SheetChoice.Sheet;
+                next.Apply(default).GetAwaiter().GetResult();
+                Assert.That(server.Text(1, 2), Is.EqualTo("Play"));
+                Assert.That(server.Text(1, 3), Is.EqualTo("Правка"));
+                Assert.That(File.ReadAllText(FileFor("ru")), Does.Contain("Играть"));
+                Assert.That(Review().Diff.Changes.Count, Is.EqualTo(1));
+            }
+            finally { release.Unlink(); }
+        }
+
+        // In-memory responses for the Sheets v4 requests used by the editor.
         private sealed class WorksheetServer : HttpMessageHandler
         {
             private readonly JArray rows = new();
@@ -236,7 +424,25 @@ namespace SimplyLocalize.Tests
                 Assert.That(req.Headers.Authorization.Parameter, Is.EqualTo("test-token"));
                 var body = GoogleSheetsApi.Parse(await req.Content.ReadAsStringAsync());
                 JObject response = new();
-                if (req.RequestUri.AbsolutePath.EndsWith(":getByDataFilter"))
+                if (req.RequestUri.AbsolutePath == "/v4/spreadsheets")
+                {
+                    Assert.That((string)body["properties"]["title"], Is.EqualTo("Release"));
+                    Assert.That((string)body["sheets"][0]["properties"]["title"], Is.EqualTo("Battle"));
+                    response = new JObject { ["spreadsheetId"] = "new-release",
+                        ["sheets"] = new JArray(new JObject { ["properties"] = new JObject { ["sheetId"] = 17 } }) };
+                }
+                else if (body["requests"]?[0]?["addSheet"] != null)
+                {
+                    Assert.That(req.RequestUri.AbsolutePath, Is.EqualTo("/v4/spreadsheets/new-release:batchUpdate"));
+                    Assert.That((string)body["requests"][0]["addSheet"]["properties"]["title"], Is.EqualTo("Items"));
+                    response["replies"] = new JArray(new JObject { ["addSheet"] = new JObject { ["properties"] = new JObject { ["sheetId"] = 21 } } });
+                }
+                else if (body["dataFilters"]?[0]?["a1Range"] != null)
+                {
+                    Assert.That((string)body["dataFilters"][0]["a1Range"], Is.EqualTo("'Battle''s items'!A1"));
+                    response["sheets"] = new JArray(new JObject { ["properties"] = new JObject { ["sheetId"] = 42, ["title"] = "Battle's items" } });
+                }
+                else if (req.RequestUri.AbsolutePath.EndsWith(":getByDataFilter"))
                 {
                     Assert.That((int)body["dataFilters"][0]["gridRange"]["sheetId"], Is.EqualTo(17));
                     response["sheets"] = new JArray(new JObject { ["properties"] = new JObject { ["sheetId"] = 17, ["title"] = "Text",

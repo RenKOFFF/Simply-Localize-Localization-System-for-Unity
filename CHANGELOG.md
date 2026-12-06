@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.3.1] — 2026-12-07
+
+- Publish approved Unity translations to a separate release worksheet. **Publish…** reloads the current bindings after working-sheet sync and previews the selected changes before writing.
+- Optionally update Resources text tables from Google Sheets in the player. Choose **Off** (default), **In background** to apply updates on the next launch, or **Wait at every launch**. Offline, the player uses a verified cache or the bundled translations.
+- Paste a worksheet link, published CSV or compact address. The editor displays the file or publication ID and tab ID in the editable field. The **Copy** menu provides the full link and individual IDs.
+
 ## [2.3.0] — 2026-12-06
 
 - Sync a Resources text table with a Google Sheets worksheet from the Unity editor. Preview changes in both directions, resolve conflicting translations and preserve entry IDs on rename. On Windows, sign-in persists across editor restarts for the same project.
