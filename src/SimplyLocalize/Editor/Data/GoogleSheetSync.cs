@@ -19,6 +19,10 @@ namespace SimplyLocalize.Editor.Data
         internal GoogleWorksheet Target { get; private set; }
         internal JObject Baseline { get; private set; } = new();
 
+        internal static PlayerSheetLink GameLink(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table) =>
+            config.PlayerSheets?.FirstOrDefault(s => s.Channel == channel && s.Set == table.SetId &&
+                s.Columns.Any(c => table.Addresses.TryGetValue(c.Language, out string address) && c.Address == address));
+
         internal GoogleSheetBinding(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table, bool release = false)
         {
             string key = string.Join("\n", AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(config)), channel, table.SetId, table.Provider, table.Pattern);
@@ -80,12 +84,12 @@ namespace SimplyLocalize.Editor.Data
         internal readonly GoogleSheetMerge Merge;
         internal bool NeedsApply => Grid.Setup.Count != 0 || Merge.Changes.Count != 0 || !JToken.DeepEquals(local, binding.Baseline);
 
-        private GoogleSheetSync(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table,
-            GoogleSheetBinding binding, GoogleSheetsApi api, JObject response)
+        internal GoogleSheetSync(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table,
+            GoogleSheetBinding binding, GoogleSheetsApi api, JObject response, JObject localRows = null)
         {
             this.config = config; this.channel = channel; this.table = table; this.binding = binding; target = binding.Target; this.api = api;
             languages = config.Channels.Single(c => c.Id == channel).Languages.Where(table.Addresses.ContainsKey).ToArray();
-            local = ReadLocal();
+            local = localRows ?? ReadLocal();
             Grid = new GoogleSheetGrid(target, response, languages, local, binding.Baseline);
             Merge = new GoogleSheetMerge(binding.Baseline, local, Grid.Rows);
         }
@@ -111,6 +115,11 @@ namespace SimplyLocalize.Editor.Data
                 !table.Addresses.All(p => current.Addresses.TryGetValue(p.Key, out var address) && address == p.Value))
                 throw new InvalidOperationException("Table sources changed. Reopen the Tools tab.");
             var data = EditorProjectTextData.Load(config, channel, table.SetId);
+            return LocalRows(data, table, languages);
+        }
+
+        internal static JObject LocalRows(EditorProjectTextData data, TranslationTableLibrary.Table table, IEnumerable<string> languages)
+        {
             var rows = new JObject();
             foreach (var entry in data.Entries)
             {

@@ -145,8 +145,7 @@ namespace SimplyLocalize.Editor.Windows
             ClosePublishingOptions(); allowPublishOnly = false;
         }
 
-        private PlayerSheetLink FindSaved() => config.PlayerSheets?.FirstOrDefault(s => s.Channel == channel && s.Set == table?.SetId
-            && s.Columns.Any(c => table.Addresses.TryGetValue(c.Language, out string address) && c.Address == address));
+        private PlayerSheetLink FindSaved() => GoogleSheetBinding.GameLink(config, channel, table);
 
         private void CheckCurrent()
         {
@@ -224,17 +223,7 @@ namespace SimplyLocalize.Editor.Windows
             catch (FormatException) { return null; }
         }
 
-        internal static void CheckPublishedTab(string csvUrl, GoogleWorksheet target)
-        {
-            if (target == null) return;
-            var uri = new Uri(csvUrl);
-            if (uri.AbsolutePath.EndsWith("/export", StringComparison.Ordinal) && new GoogleWorksheet(csvUrl).Document != target.Document)
-                throw new FormatException("Copy the editable tab link from the file that produced this CSV.");
-            var query = uri.Query;
-            var match = System.Text.RegularExpressions.Regex.Match(query, @"[?&]gid=(\d+)(?:&|$)");
-            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var csvGid) || csvGid != target.Gid)
-                throw new FormatException($"The CSV is for tab {match.Groups[1].Value}, but the release link is for tab {target.Gid}. Copy the editable link from the tab that produced this CSV.");
-        }
+        internal static void CheckPublishedTab(string csvUrl, GoogleWorksheet target) => GoogleSheetPublication.CheckPublishedTab(csvUrl, target);
 
         private string DocumentLink()
         {

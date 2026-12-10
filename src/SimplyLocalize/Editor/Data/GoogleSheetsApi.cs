@@ -31,11 +31,15 @@ namespace SimplyLocalize.Editor.Data
             this.credentialsChanged = credentialsChanged;
         }
 
-        internal Task<JObject> Read(GoogleWorksheet target, CancellationToken ct)
+        internal Task<JObject> Read(GoogleWorksheet target, CancellationToken ct) => Read(new[] { target }, ct);
+
+        internal Task<JObject> Read(IReadOnlyList<GoogleWorksheet> tabs, CancellationToken ct)
         {
-            var filter = new JObject { ["gridRange"] = new JObject { ["sheetId"] = target.Gid } };
+            var target = tabs[0];
+            if (tabs.Any(t => t.Document != target.Document)) throw new ArgumentException("Select tabs from one spreadsheet.");
+            var filters = tabs.Select(t => t.Gid).Distinct().Select(id => new JObject { ["gridRange"] = new JObject { ["sheetId"] = id } });
             return Post(target, "getByDataFilter?fields=sheets(properties(sheetId,title,gridProperties),data(rowData(values(userEnteredValue))))",
-                new JObject { ["dataFilters"] = new JArray(filter), ["includeGridData"] = true }, ct);
+                new JObject { ["dataFilters"] = new JArray(filters), ["includeGridData"] = true }, ct);
         }
 
         internal Task<JObject> Write(GoogleWorksheet target, JArray requests, CancellationToken ct) =>

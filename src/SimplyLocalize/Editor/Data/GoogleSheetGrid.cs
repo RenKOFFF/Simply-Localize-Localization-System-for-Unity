@@ -81,7 +81,7 @@ namespace SimplyLocalize.Editor.Data
         {
             this.target = target;
             fields = new[] { "EntryId", "Key" }.Concat(languages).ToList();
-            var tab = (JObject)((JArray)response["sheets"])?.SingleOrDefault();
+            var tab = (JObject)((JArray)response["sheets"])?.SingleOrDefault(s => (int?)s["properties"]?["sheetId"] == target.Gid);
             var props = tab?["properties"];
             if (props == null || (int?)props["sheetId"] != target.Gid || props["gridProperties"] == null)
                 throw new FormatException("The selected worksheet is missing or is not a grid.");

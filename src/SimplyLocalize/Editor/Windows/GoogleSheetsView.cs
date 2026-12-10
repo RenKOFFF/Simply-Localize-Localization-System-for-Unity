@@ -96,11 +96,17 @@ namespace SimplyLocalize.Editor.Windows
             var title = LanguagePickerStyle.Heading("Working worksheet");
             title.tooltip = "Two-way sync between the selected Unity table and the translators’ worksheet.";
             title.style.flexGrow = 1; heading.Add(title);
-            var tables = new TranslationTableLibrary(config, channel, onlySet: set).Tables
+            var library = new TranslationTableLibrary(config, channel, onlySet: set);
+            var tables = library.Tables
                 .Where(t => t.Provider == LocalizationSourceReference.ResourcesProvider).OrderBy(t => t.Path, StringComparer.Ordinal).ToList();
             playerSettings = new PlayerSheetSettingsView(config, channel);
 
-            body.Add(mode);
+            var scope = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            body.Add(scope);
+            scope.Add(mode);
+            mode.labelElement.style.minWidth = 0;
+            mode.labelElement.style.width = 146;
+            mode.style.flexGrow = 1; mode.style.flexBasis = 290;
             mode.tooltip = "Project-wide. Background downloads apply next launch. Wait checks Google before showing translations on each launch and falls back to local text on failure.";
             void ShowMode() => mode.SetValueWithoutNotify(mode.choices[(int)config.SheetUpdates]);
             ShowMode();
@@ -121,10 +127,18 @@ namespace SimplyLocalize.Editor.Windows
             }
             open = new Button(() => Application.OpenURL(binding.Target.Url)) { text = "Open" };
             heading.Add(open);
-            var picker = new PopupField<TranslationTableLibrary.Table>("Text table", tables, 0, t => t.Path, t => t.Path);
-            picker.RegisterValueChangedCallback(e => SelectTable(e.newValue));
-            body.Add(picker);
-            body.Add(settings);
+            var all = new TranslationTableLibrary.Table { Path = "All tables" };
+            var choices = new List<TranslationTableLibrary.Table> { all };
+            choices.AddRange(tables);
+            var picker = new PopupField<TranslationTableLibrary.Table>("Text table", choices, tables.Count == 1 ? 1 : 0,
+                t => t.Path, t => t.Path) { name = "sheetsTable" };
+            picker.labelElement.style.minWidth = 0; picker.labelElement.style.width = 68;
+            picker.style.flexGrow = 1; picker.style.flexBasis = 290; picker.style.marginRight = 12;
+            scope.Insert(0, picker);
+            var single = new VisualElement();
+            single.Add(settings);
+            var batch = new GoogleSheetBatchView(config, channel, library, tables, () => Session, Connect,
+                t => picker.value = t, busy => scope.SetEnabled(!busy), changed);
             url.tooltip = "Paste a tab link, short link, or spreadsheet ID with #gid.";
             settings.Add(workingLink);
             var linkActions = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
@@ -142,18 +156,14 @@ namespace SimplyLocalize.Editor.Windows
             settings.Add(actions);
             connect = new Button(() => Run(async ct =>
             {
-                if (Session != null) { GoogleSheetsSession.instance.Disconnect(); Clear(); status.text = "Disconnected."; return; }
-                var path = EditorUtility.OpenFilePanel("Select Google OAuth Desktop app client JSON", "", "json");
-                if (path.Length == 0) return;
+                if (Session != null) { GoogleSheetsSession.instance.Disconnect(); ClearPreview(); status.text = "Disconnected."; return; }
                 status.text = "Complete Google sign-in in your browser.";
-                var grant = await GoogleSheetsApi.Connect(path, ct);
-                ct.ThrowIfCancellationRequested();
-                GoogleSheetsSession.instance.SignIn(grant);
-                status.text = "Connected. Preview to compare the saved translations.";
+                await Connect(ct);
+                status.text = Session != null ? "Connected. Preview to compare the saved translations." : "Sign-in cancelled.";
             })) { name = "sheetsConnect", tooltip = "Sign in using a Desktop app OAuth client with the Google Sheets API enabled." };
             preview = new Button(() => Run(async ct =>
             {
-                Clear(); status.text = "Reading worksheet…";
+                ClearPreview(); status.text = "Reading worksheet…";
                 binding = new GoogleSheetBinding(config, channel, table);
                 workingLink.ShowSaved(binding.Target?.Url);
                 ShowPreview(await GoogleSheetSync.Preview(config, channel, table, binding, Session, ct));
@@ -163,19 +173,43 @@ namespace SimplyLocalize.Editor.Windows
             settings.Add(status); settings.Add(storageWarning);
             apply = new Button(() => Run(async ct =>
             {
-                var current = plan; Clear(); status.text = "Synchronizing…";
+                var current = plan; ClearPreview(); status.text = "Synchronizing…";
                 await current.Apply(ct); playerSettings.WorkingSynchronized(); changed?.Invoke(); status.text = "Synchronized with " + current.Grid.Title + ".";
             })) { text = "Apply sync", name = "sheetsApply" };
             LanguagePickerStyle.Primary(apply);
-            review = new GoogleSheetPreviewView(apply, UpdateButtons); body.Add(review); body.Add(playerSettings);
-            url.RegisterValueChangedCallback(_ => { Clear(); UpdateButtons(); });
+            review = new GoogleSheetPreviewView(apply, UpdateButtons); single.Add(review); single.Add(playerSettings);
+            url.RegisterValueChangedCallback(_ => { ClearPreview(); UpdateButtons(); });
             RegisterCallback<DetachFromPanelEvent>(_ => pending?.Cancel());
-            SelectTable(tables[0]);
+            void SelectScope(TranslationTableLibrary.Table choice)
+            {
+                if (choice == all)
+                {
+                    if (single.parent != null) single.RemoveFromHierarchy();
+                    body.Add(batch); batch.Overview();
+                }
+                else
+                {
+                    if (batch.parent != null) batch.RemoveFromHierarchy();
+                    SelectTable(choice);
+                    if (single.parent == null) body.Add(single);
+                }
+            }
+            picker.RegisterValueChangedCallback(e => SelectScope(e.newValue));
+            SelectScope(picker.value);
+        }
+
+        private static async Task Connect(CancellationToken ct)
+        {
+            var path = EditorUtility.OpenFilePanel("Select Google OAuth Desktop app client JSON", "", "json");
+            if (path.Length == 0) return;
+            var grant = await GoogleSheetsApi.Connect(path, ct);
+            ct.ThrowIfCancellationRequested();
+            GoogleSheetsSession.instance.SignIn(grant);
         }
 
         private void SelectTable(TranslationTableLibrary.Table selectedTable)
         {
-            table = selectedTable; Clear(); binding = null; workingLink.ShowSaved(null);
+            table = selectedTable; ClearPreview(); binding = null; workingLink.ShowSaved(null);
 
             try
             {
@@ -198,7 +232,7 @@ namespace SimplyLocalize.Editor.Windows
             UpdateButtons();
         }
 
-        private void Clear()
+        private void ClearPreview()
         {
             plan = null; review.Show(null);
             status.style.display = DisplayStyle.Flex;
@@ -229,7 +263,7 @@ namespace SimplyLocalize.Editor.Windows
             if (pending != null) return;
             using var source = new CancellationTokenSource(); pending = source; body.SetEnabled(false);
             try { await action(source.Token); }
-            catch (Exception e) { Clear(); status.text = e.Message; }
+            catch (Exception e) { ClearPreview(); status.text = e.Message; }
             finally { pending = null; body.SetEnabled(true); UpdateButtons(); }
         }
     }

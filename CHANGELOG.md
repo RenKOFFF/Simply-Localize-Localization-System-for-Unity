@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.3.2] — 2026-12-10
+
+- **Tools → Google Sheets → All tables** shows worksheet links and key counts, previews sync conflicts across tables and lets you publish selected release changes.
+- Before publishing, Unity checks the working worksheet again. If new incoming changes need review, the affected table is skipped.
+
 ## [2.3.1] — 2026-12-07
 
 - Publish approved Unity translations to a separate release worksheet. **Publish…** reloads the current bindings after working-sheet sync and previews the selected changes before writing.

@@ -400,11 +400,169 @@ namespace SimplyLocalize.Tests
             finally { release.Unlink(); }
         }
 
+        private TranslationTableLibrary AddHints()
+        {
+            using var edit = new LocalizationProjectEdit(config, table.SetId);
+            edit.CreateTextSource(table.SetId, "en", root + "/Resources/Menu/en/Hints.json");
+            string hint = edit.Draft.Sets.Single().AddEntry("Hint").Id;
+            edit.SetTranslation(hint, "en", "Try again", "Menu/en/Hints");
+            edit.Commit();
+            return new TranslationTableLibrary(config, config.MainChannelId);
+        }
+
+        [Test] public void OverviewCountsKeysOnceAndOpensIndividualSettingsWithoutNetworkAccess()
+        {
+            var library = AddHints();
+            var batch = new GoogleSheetBatch(config, config.MainChannelId, library.Tables);
+            batch.CountKeys(library);
+            Assert.That(batch.Rows.Count, Is.EqualTo(2));
+            Assert.That(batch.Rows.All(r => r.Keys == 1), Is.True);
+            var host = ScriptableObject.CreateInstance<SheetsHost>();
+            try
+            {
+                host.ShowUtility();
+                var view = new GoogleSheetsView(config, config.MainChannelId, table.SetId, null);
+                host.rootVisualElement.Add(view);
+                var picker = view.Q<PopupField<TranslationTableLibrary.Table>>("sheetsTable");
+                Assert.That(picker.value.Path, Is.EqualTo("All tables"));
+                Assert.That(view.Q("allWorksheets"), Is.Not.Null);
+                picker.value = picker.choices.Single(t => t.Pattern == table.Pattern);
+                Assert.That(view.Q<TextField>("sheetsUrl").value, Is.EqualTo(binding.Target.Document + "#gid=17"));
+                picker.index = 0;
+                Assert.That(view.Q("allWorksheets"), Is.Not.Null);
+                Assert.That(view.Q("sheetsUrl"), Is.Null);
+                Assert.That(server.Reads, Is.Zero);
+            }
+            finally { host.Close(); }
+        }
+
+        [Test] public void BatchReadsWorkbookOnceAndCanSyncReadyTableBeforeResolvingSiblingConflict()
+        {
+            Apply(Preview());
+            var library = AddHints();
+            var hints = library.Tables.Single(t => t.Pattern != table.Pattern);
+            var second = new GoogleSheetBinding(config, config.MainChannelId, hints);
+            second.Link(new GoogleWorksheet(binding.Target.Url.Replace("gid=17", "gid=18")));
+            using var other = new WorksheetServer();
+            server.OtherTabs.Add(18, other);
+            try
+            {
+                SetText("ru", "Local"); server.Set(1, 3, "Remote");
+                server.Reads = 0;
+                var batch = new GoogleSheetBatch(config, config.MainChannelId, library.Tables);
+                batch.Preview(false, api, default).GetAwaiter().GetResult();
+                Assert.That(server.Reads, Is.EqualTo(1));
+                var common = batch.Rows.Single(r => r.Table != hints);
+                Assert.That(common.Conflicts, Is.EqualTo(1));
+                Assert.That(common.CanSelect, Is.False);
+                var ready = batch.Rows.Single(r => r.Table == hints);
+                Assert.That(ready.Selected, Is.True, ready.Error);
+                batch.Apply(default).GetAwaiter().GetResult();
+                Assert.That(ready.Applied, Is.True, ready.Error);
+                Assert.That(other.Text(1, 2), Is.EqualTo("Try again"));
+                Assert.That(server.Text(1, 3), Is.EqualTo("Remote"));
+                Assert.That(File.ReadAllText(FileFor("ru")), Does.Contain("Local"));
+                common.Choose(common.Changes.Single(), SheetChoice.Sheet);
+                Assert.That(common.Selected, Is.True);
+                batch.Apply(default).GetAwaiter().GetResult();
+                Assert.That(common.Applied, Is.True, common.Error);
+                Assert.That(File.ReadAllText(FileFor("ru")), Does.Contain("Remote"));
+            }
+            finally { new GoogleSheetBinding(config, config.MainChannelId, hints).Unlink(); }
+        }
+
+        [Test] public void BatchPreviewKeepsConflictChoicesWhenFoldingAndAppliesOnlyCheckedTables()
+        {
+            Apply(Preview());
+            var library = AddHints();
+            var hints = library.Tables.Single(t => t.Pattern != table.Pattern);
+            var second = new GoogleSheetBinding(config, config.MainChannelId, hints);
+            second.Link(new GoogleWorksheet(binding.Target.Url.Replace("gid=17", "gid=18")));
+            using var other = new WorksheetServer();
+            server.OtherTabs.Add(18, other);
+            var host = ScriptableObject.CreateInstance<SheetsHost>();
+            try
+            {
+                SetText("ru", "Local"); server.Set(1, 3, "Remote");
+                string common = library.Tables.Single(t => t != hints).Path;
+                var view = new GoogleSheetBatchView(config, config.MainChannelId, library, library.Tables, () => api,
+                    null, null, _ => { }, null);
+                host.ShowUtility(); host.rootVisualElement.Add(view); view.Overview();
+                void Click(string name)
+                {
+                    var button = view.Q<Button>(name);
+                    Assert.That(button, Is.Not.Null, name);
+                    using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit);
+                }
+                Click("batchCompare");
+                Assert.That(view.Q<Button>("batchApply").text, Is.EqualTo("Apply sync (1)"));
+                Click("expand-" + common); Click("expand-" + common); Click("useUnity");
+                Click("expand-" + hints.Path);
+                Assert.That(view.Q<Button>("batchApply").text, Is.EqualTo("Apply sync (2)"));
+                view.Q<Toggle>("select-" + hints.Path).value = false;
+                Click("batchApply");
+                Assert.That(server.Text(1, 3), Is.EqualTo("Local"));
+                Assert.That(other.Cells(0), Is.Empty);
+            }
+            finally
+            {
+                host.Close();
+                new GoogleSheetBinding(config, config.MainChannelId, hints).Unlink();
+            }
+        }
+
+        [Test] public void BatchPublicationSkipsDirectAndCsvSourcesAndRechecksWorkingChanges()
+        {
+            Apply(Preview());
+            var release = new GoogleSheetBinding(config, config.MainChannelId, table, true);
+            var target = new GoogleWorksheet(binding.Target.Url.Replace("gid=17", "gid=18"));
+            using var other = new WorksheetServer();
+            server.OtherTabs.Add(18, other);
+            GoogleSheetBatch Review()
+            {
+                var plan = new GoogleSheetBatch(config, config.MainChannelId, new[] { table });
+                plan.Preview(true, api, default).GetAwaiter().GetResult();
+                return plan;
+            }
+            try
+            {
+                release.Link(binding.Target);
+                Assert.That(Review().Rows.Single().CanSelect, Is.False);
+                release.Unlink();
+                config.PlayerSheets = new() { new PlayerSheetLink { Channel = config.MainChannelId, Set = table.SetId,
+                    Url = PlayerSheetLink.CsvUrl(target.Url), Columns = table.Addresses.Select(a =>
+                        new PlayerSheetLink.Column { Language = a.Key, Address = a.Value }).ToArray() } };
+                Assert.That(Review().Rows.Single().ReleaseStatus, Is.EqualTo("CSV only"));
+                release.Link(target);
+                var first = Review(); first.Apply(default).GetAwaiter().GetResult();
+                Assert.That(first.Rows.Single().Applied, Is.True, first.Rows.Single().Error);
+                other.Set(1, 2, "Old"); other.Set(1, 3, "Earlier");
+                var stale = Review();
+                int originalWrites = server.Writes;
+                server.Set(1, 3, "Incoming");
+                stale.Apply(default).GetAwaiter().GetResult();
+                Assert.That(stale.Rows.Single().Error, Does.Contain("working worksheet"));
+                Assert.That(server.Writes, Is.EqualTo(originalWrites));
+                Assert.That(Review().Rows.Single().SyncFirst, Is.True);
+                server.Set(1, 3, "Играть");
+                var batch = Review();
+                var row = batch.Rows.Single();
+                row.Choose(row.Changes.Single(d => d.Column == "ru"), SheetChoice.Sheet);
+                Assert.That(row.SelectedCount, Is.EqualTo(1));
+                batch.Apply(default).GetAwaiter().GetResult();
+                Assert.That(other.Text(1, 2), Is.EqualTo("Play"));
+                Assert.That(other.Text(1, 3), Is.EqualTo("Earlier"));
+            }
+            finally { release.Unlink(); }
+        }
+
         // In-memory responses for the Sheets v4 requests used by the editor.
         private sealed class WorksheetServer : HttpMessageHandler
         {
             private readonly JArray rows = new();
-            internal int Writes;
+            internal int Writes, Reads;
+            internal readonly Dictionary<int, WorksheetServer> OtherTabs = new();
+            private WorksheetServer Tab(int gid) => gid == 17 ? this : OtherTabs[gid];
             internal bool LoseNextResponse;
             internal JArray Cells(int r)
             {
@@ -444,10 +602,15 @@ namespace SimplyLocalize.Tests
                 }
                 else if (req.RequestUri.AbsolutePath.EndsWith(":getByDataFilter"))
                 {
-                    Assert.That((int)body["dataFilters"][0]["gridRange"]["sheetId"], Is.EqualTo(17));
-                    response["sheets"] = new JArray(new JObject { ["properties"] = new JObject { ["sheetId"] = 17, ["title"] = "Text",
-                        ["gridProperties"] = new JObject { ["rowCount"] = 100, ["columnCount"] = 26 } },
-                        ["data"] = new JArray(new JObject { ["rowData"] = rows.DeepClone() }) });
+                    Reads++;
+                    // Return the tabs in reverse order to catch routing by response position.
+                    response["sheets"] = new JArray(body["dataFilters"].Reverse().Select(filter =>
+                    {
+                        int gid = (int)filter["gridRange"]["sheetId"];
+                        return new JObject { ["properties"] = new JObject { ["sheetId"] = gid, ["title"] = "Text",
+                            ["gridProperties"] = new JObject { ["rowCount"] = 100, ["columnCount"] = 26 } },
+                            ["data"] = new JArray(new JObject { ["rowData"] = Tab(gid).rows.DeepClone() }) };
+                    }));
                 }
                 else
                 {
@@ -455,12 +618,12 @@ namespace SimplyLocalize.Tests
                     foreach (var item in body["requests"])
                     {
                         var update = item["updateCells"]; var start = update["start"];
-                        Assert.That((int)start["sheetId"], Is.EqualTo(17)); Assert.That((string)update["fields"], Is.EqualTo("userEnteredValue"));
+                        var tab = Tab((int)start["sheetId"]); Assert.That((string)update["fields"], Is.EqualTo("userEnteredValue"));
                         int i = (int)start["rowIndex"];
                         foreach (var data in update["rows"])
                         {
                             int j = (int)start["columnIndex"];
-                            foreach (var cell in data["values"]) { Set(i, j, ""); Cells(i)[j++] = cell.DeepClone(); }
+                            foreach (var cell in data["values"]) { tab.Set(i, j, ""); tab.Cells(i)[j++] = cell.DeepClone(); }
                             i++;
                         }
                     }

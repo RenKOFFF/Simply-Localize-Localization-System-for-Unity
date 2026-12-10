@@ -10,7 +10,7 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 ## Installation
 
-This guide covers **2.3.1**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+This guide covers **2.3.2**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
 
 ### Via OpenUPM
 
@@ -37,7 +37,7 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.3.1"
+    "com.renkoff.simply-localize": "2.3.2"
   }
 }
 ```
@@ -146,6 +146,12 @@ After an assembly reload, scan/CSV input is retained but a fresh preview is requ
 2. Open **Tools → Google Sheets**, choose the Resources text table in the current channel and set, paste the URL of the worksheet tab (including `gid`) and click **Save link**. Click **Connect Google account**, select the client JSON and sign in with an account that can edit the spreadsheet.
 3. Start with an empty worksheet or use a header such as `EntryId | Key | en | ru` (one heading per cell). Format managed columns as **Plain text** when entering values such as `001`. For a new key, leave `EntryId` blank. To rename an existing key, keep its ID. Other columns can hold translator notes.
 4. Click **Compare with Unity**. The **Direction** column shows **To Google Sheets** for uploads and **To Unity** for downloads. Select a change to compare both values. If both sides changed the same translation, choose the version to keep. Review row removals as well, then click **Apply sync**.
+
+**All tables.** With multiple Resources text tables, **Tools → Google Sheets** opens an overview for the current channel and content set. Expand a row and choose **Edit links…** to configure that table. Opening the overview makes no Google requests.
+
+- **Compare with Unity** previews working sheets together. Select whole tables to sync. Expand a conflict to choose the Unity or Google Sheets value. You can apply other tables while a conflict remains open.
+- **Publish…** lets you select tables or individual release changes. **Sync first** means the working sheet has incoming changes to review. **CSV only** needs an editable tab for publishing. **Direct** means the working tab is already the release.
+- Each selected table is checked and applied separately. If a table fails, review its error and preview again. Completed tables stay applied.
 
 Commit `ProjectSettings/SimplyLocalize/GoogleSheets/` with the translations so teammates share the link and last successful comparison. **Unlink** clears this saved state and keeps both copies of the translations. On Windows the editor remembers Google sign-in for each project in the current user’s Windows Credential Manager. Existing connected sessions are saved after recompilation. Reopen the same project and preview as usual. **Disconnect** removes its saved sign-in. On macOS and Linux the session lasts until Unity closes. If Google expires or revokes the grant, connect again.
 

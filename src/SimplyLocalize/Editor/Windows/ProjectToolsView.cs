@@ -68,7 +68,7 @@ namespace SimplyLocalize.Editor.Windows
             sheets = new GoogleSheetsView(config, this.channelId, this.setId, changed);
             foreach (var page in new VisualElement[] { sheets, csv })
             {
-                page.style.maxWidth = 760;
+                page.style.maxWidth = page == sheets ? 880 : 760;
                 page.style.paddingLeft = page.style.paddingRight = 12;
                 page.style.paddingTop = 12;
                 Add(page);
