@@ -6,6 +6,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using UnityEditor;
 using UnityEngine;
+using LanguageAddition = SimplyLocalize.Editor.LocalizationProjectAuthoring.LanguageAddition;
 
 namespace SimplyLocalize.Tests
 {
@@ -74,10 +75,47 @@ namespace SimplyLocalize.Tests
         {
             var config = Create(); LocalizationProjectAuthoring.AddLanguage(config, "con");
             Assert.That(File.Exists(SourcePath("lang-con")), Is.True);
+            var common = new TranslationTableLibrary(config, config.MainChannelId).Tables.Single();
+            Assert.AreEqual("SimplyLocalize/Translations/lang-con/Common", common.Addresses["con"]);
             using var plan = ProjectCsv.Preview(config, "Key,aux\nhello,Hello"); plan.Apply();
             Assert.That(config.Languages.Any(l => l.Code == "aux"), Is.True); Assert.That(File.Exists(SourcePath("lang-aux")), Is.True);
             string entry = config.Sets[0].Entries.Single().Id;
             Assert.That(EditorProjectTextData.Load(config).TryGetDirect(entry, "aux", out var cell), Is.True); Assert.That(cell.Value, Is.EqualTo("Hello"));
+        }
+        [TestCase("Book/lang-en/Common", "en")]
+        [TestCase("Book/other-con/Common", "con")]
+        [TestCase("Book/lang-con-2/Common", "con")]
+        [TestCase("Book/lang-con/con/Common", "con")]
+        [TestCase("Book/en/Sub/en/Common", "en")]
+        [TestCase("Book/lang-con", "con")]
+        public void LanguageGroupingDoesNotGuessAmbiguousOrUnrelatedFolders(string address, string code)
+        {
+            Assert.AreEqual(address, TranslationTableLibrary.AddressPattern(address, code));
+        }
+
+        [TestCase("custom", "Book/ru/Common")]
+        [TestCase("addressables", "Other/ru/Common")]
+        [TestCase("addressables", "Book/ru/ru/Common")]
+        public void ExplicitCommonRequiresOneMigratedFamilyWithoutCustomTextSources(string provider, string address)
+        {
+            var config = Create();
+            var set = config.Sets.Single();
+            set.SetSources("en", new LocalizationSourceReference("addressables", "Book/en/Common",
+                LocalizationSourceKind.TextTable, Guid.NewGuid().ToString("N")));
+            set.SetSources("ru", new LocalizationSourceReference(provider, address, LocalizationSourceKind.TextTable,
+                provider == "addressables" ? Guid.NewGuid().ToString("N") : null));
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            var original = EditorJsonUtility.ToJson(config);
+            Assert.IsNull(LocalizationProjectAuthoring.MigratedCommonPattern(config));
+            Assert.Throws<InvalidOperationException>(() =>
+                LocalizationProjectAuthoring.AddLanguage(config, "pl", null, includeCommonJson: true));
+            Assert.AreEqual(original, EditorJsonUtility.ToJson(config));
+            LocalizationProjectAuthoring.AddLanguage(config, "pl");
+            Assert.That(config.MainChannel.Languages, Does.Contain("pl"));
+            Assert.IsFalse(config.Sets.Single().Sources.Any(s => s.Language == "pl"));
+            Assert.IsFalse(File.Exists(SourcePath("pl")));
+            Assert.IsFalse(Directory.Exists(root + "/Resources/Book"));
         }
         [TestCase("CON", "Translations-CON")][TestCase("AUX", "Translations-AUX")]
         [TestCase("COM³", "Translations-COM³")]
@@ -116,6 +154,127 @@ namespace SimplyLocalize.Tests
             Undo.PerformRedo(); Assert.That(config.MainChannel.Languages, Does.Contain("pl"));
             Assert.That(AssetDatabase.AssetPathToGUID(SourcePath("pl")), Is.EqualTo(guid));
         }
+        [Test] public void LanguageReviewCreatesSelectedTablesOnceAcrossChannelsInOneUndo()
+        {
+            var config = Create();
+            var voice = config.AddChannel("Voice", new[] { "en" });
+            var lines = config.AddSet("Lines");
+            string common = config.MainChannel.DefaultSetId;
+            voice.IncludeSet(common);
+            voice.IncludeSet(lines.Id);
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            using (var edit = new LocalizationProjectEdit(config, common, lines.Id))
+            {
+                edit.CreateTextSource(common, "en", root + "/Resources/UI/en/Menu.json");
+                edit.CreateTextSource(lines.Id, "en", root + "/Resources/Dialog/en/Lines.json");
+                edit.Commit();
+            }
+            var plan = new LanguageAddition(config, "pl");
+            Assert.IsTrue(plan.NeedsReview);
+            Assert.AreEqual(3, plan.Tables.Count);
+            Assert.IsFalse(plan.SelectedSets().Contains(lines.Id));
+            Assert.IsTrue(plan.Tables.All(t => t.Selected && !File.Exists(t.Path)));
+            plan.Channels[voice.Id] = "en";
+            plan.Channels[config.MainChannelId] = "ru";
+            plan.Tables.Single(t => t.Path.EndsWith("/Menu.json")).Selected = false;
+            using var record = LocalizationProjectUndo.Record(plan.Apply(), "Add Polish");
+            string path = root + "/Resources/Dialog/pl/Lines.json";
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.IsNotEmpty(guid);
+            Assert.IsTrue(File.Exists(SourcePath("pl")));
+            Assert.IsFalse(File.Exists(root + "/Resources/UI/pl/Menu.json"));
+            Assert.AreEqual("ru", config.MainChannel.Fallbacks.Single(f => f.Language == "pl").Fallback);
+            Assert.AreEqual("en", config.Channels.Single(c => c.Id == voice.Id).Fallbacks.Single().Fallback);
+            Assert.AreEqual(1, config.Sets.Single(s => s.Id == common).Sources.Single(s => s.Language == "pl").Sources.Count);
+            Undo.PerformUndo();
+            Assert.IsFalse(File.Exists(path));
+            Assert.IsFalse(File.Exists(SourcePath("pl")));
+            Assert.IsFalse(config.Languages.Any(l => l.Code == "pl"));
+            Undo.PerformRedo();
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            Assert.IsTrue(File.Exists(SourcePath("pl")));
+        }
+
+        [Test] public void LanguageReviewKeepsMigratedAndExternalTablesIntactAndDeclinesUnsafeAddresses()
+        {
+            var config = Create();
+            string guid = Guid.NewGuid().ToString("N");
+            config.Sets[0].SetSources("en",
+                new LocalizationSourceReference("addressables", "Dialog/en/Lines", LocalizationSourceKind.TextTable, guid),
+                new LocalizationSourceReference("custom", "Other/en/Lines", LocalizationSourceKind.TextTable),
+                new LocalizationSourceReference("addressables", "Dialog/../../en/Escape", LocalizationSourceKind.TextTable, Guid.NewGuid().ToString("N")));
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            var plan = new LanguageAddition(config, "pl");
+            Assert.That(plan.ManualSets, Is.EquivalentTo(new[] { config.Sets[0].Id }));
+            Assert.IsFalse(plan.Tables.Any(t => t.Path.Contains("Escape") || t.Path.Contains("Other")));
+            var lines = plan.Tables.Single(t => t.Path == root + "/Resources/Dialog/pl/Lines.json");
+            Assert.IsTrue(lines.Migrated);
+            Assert.IsFalse(lines.Selected);
+            lines.Selected = true;
+            var change = plan.Apply();
+            Assert.IsTrue(File.Exists(lines.Path));
+            var en = config.Sets[0].Sources.Single(s => s.Language == "en").Sources;
+            Assert.AreEqual(guid, en[0].AssetGuid);
+            Assert.AreEqual("custom", en[1].ProviderId);
+            Assert.IsTrue(config.Sets[0].Sources.Single(s => s.Language == "pl").Sources.All(r => r.ProviderId == "resources"));
+            change.Undo();
+            Assert.IsFalse(File.Exists(lines.Path));
+            Assert.IsFalse(File.Exists(SourcePath("pl")));
+        }
+
+        [Test] public void LanguageReviewDisablesSharedDestinationsAndRejectsChangedConfig()
+        {
+            var config = Create();
+            var other = config.AddSet("Other");
+            config.MainChannel.IncludeSet(other.Id);
+            other.SetSources("en", new LocalizationSourceReference("resources", "SimplyLocalize/Translations/en/Common", LocalizationSourceKind.TextTable));
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            var plan = new LanguageAddition(config, "pl");
+            Assert.AreEqual(2, plan.Tables.Count);
+            Assert.IsTrue(plan.Tables.All(t => !t.Selected && t.Issue != null));
+            config.MainChannel.Name = "Edited";
+            Assert.Throws<InvalidOperationException>(() => plan.Apply());
+            Assert.IsFalse(config.Languages.Any(l => l.Code == "pl"));
+            Assert.IsFalse(File.Exists(SourcePath("pl")));
+        }
+
+        [Test] public void LanguageReviewNeverAdoptsLateFilesOrChangesLockedOrReconnectedJson()
+        {
+            var config = Create();
+            var fresh = new LanguageAddition(config, "pl");
+            Assert.IsFalse(fresh.NeedsReview);
+            string path = SourcePath("pl");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, "{\"translations\":{\"key\":\"Original\"}}");
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            var before = File.ReadAllBytes(path);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.Throws<IOException>(() => fresh.Apply());
+            var reconnect = new LanguageAddition(config, "pl");
+            Assert.IsTrue(reconnect.NeedsReview);
+            Assert.IsFalse(reconnect.Tables.Single().Selected);
+            reconnect.Tables.Single().Selected = true;
+            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var blocked = new LanguageAddition(config, "pl");
+                Assert.IsNotNull(blocked.Tables.Single().Issue);
+                Assert.Catch<IOException>(() => reconnect.Apply());
+            }
+            File.WriteAllText(path, "{\"translations\":{\"key\":\"Changed\"}}");
+            Assert.Throws<IOException>(() => reconnect.Apply());
+            Assert.IsFalse(config.MainChannel.Languages.Contains("pl"));
+            File.WriteAllBytes(path, before);
+            var change = reconnect.Apply();
+            Assert.AreEqual("SimplyLocalize/Translations/pl/Common",
+                config.Sets[0].Sources.Single(s => s.Language == "pl").Sources.Single().Address);
+            change.Undo();
+            Assert.AreEqual(before, File.ReadAllBytes(path));
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+        }
+
         [Test] public void NewSourceAndItsFirstTranslationCommitTogether()
         {
             var config = Create(); string setId = config.Sets[0].Id;

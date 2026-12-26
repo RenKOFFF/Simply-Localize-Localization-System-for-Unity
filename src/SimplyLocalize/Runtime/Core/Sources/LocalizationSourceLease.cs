@@ -16,19 +16,32 @@ namespace SimplyLocalize
         public LocalizationAppearance Appearance { get; }
         /// <summary>Entries loaded before selecting requested keys; not a byte/RAM measurement.</summary>
         public int SourceEntryCount { get; }
-        private LocalizationSourceData(LocalizationSourceKind kind, IDictionary<string, string> text,
-            IDictionary<string, Object> assets, LocalizationAppearance appearance, int sourceEntryCount)
+        // The text payload is immutable. Count the selected characters just once for both
+        // registry validation and the aggregate set budget (including its fallbacks).
+        internal long TextCharacters { get; }
+        private LocalizationSourceData(LocalizationSourceKind kind, Dictionary<string, string> text,
+            IDictionary<string, Object> assets, LocalizationAppearance appearance, int sourceEntryCount, long characters = 0)
         {
             Kind = kind;
-            Text = new ReadOnlyDictionary<string, string>(text == null ? new Dictionary<string, string>() : new Dictionary<string, string>(text, StringComparer.Ordinal));
+            Text = new ReadOnlyDictionary<string, string>(text ?? new Dictionary<string, string>());
+            TextCharacters = characters;
             Assets = new ReadOnlyDictionary<string, Object>(assets == null ? new Dictionary<string, Object>() : new Dictionary<string, Object>(assets, StringComparer.Ordinal));
             Appearance = appearance;
-            int returned = Text.Count + Assets.Count + (appearance != null ? 1 : 0);
+            int returned = Text.Count + Assets.Count + (ReferenceEquals(appearance, null) ? 0 : 1);
             SourceEntryCount = sourceEntryCount < 0 ? returned : sourceEntryCount;
             if (SourceEntryCount < returned) throw new ArgumentOutOfRangeException(nameof(sourceEntryCount));
         }
-        public static LocalizationSourceData FromText(IDictionary<string, string> entries, int sourceEntryCount = -1) =>
-            new(LocalizationSourceKind.TextTable, entries ?? throw new ArgumentNullException(nameof(entries)), null, null, sourceEntryCount);
+        public static LocalizationSourceData FromText(IDictionary<string, string> entries, int sourceEntryCount = -1)
+        {
+            if (entries == null) throw new ArgumentNullException(nameof(entries));
+            var copy = new Dictionary<string, string>(entries, StringComparer.Ordinal);
+            long characters = 0;
+            foreach (var pair in copy) characters += (long)pair.Key.Length + (pair.Value?.Length ?? 0);
+            return TakeParsedText(copy, sourceEntryCount, characters);
+        }
+        // Only the built-in decoder transfers its private dictionary. Public providers always get a copy.
+        internal static LocalizationSourceData TakeParsedText(Dictionary<string, string> entries, int count, long characters) =>
+            new(LocalizationSourceKind.TextTable, entries, null, null, count, characters);
         public static LocalizationSourceData FromAssets(IDictionary<string, Object> entries, int sourceEntryCount = -1) =>
             new(LocalizationSourceKind.AssetTable, null, entries ?? throw new ArgumentNullException(nameof(entries)), null, sourceEntryCount);
         public static LocalizationSourceData FromAppearance(LocalizationAppearance appearance) =>

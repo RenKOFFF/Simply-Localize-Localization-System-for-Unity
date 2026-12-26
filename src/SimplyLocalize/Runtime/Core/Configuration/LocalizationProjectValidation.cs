@@ -25,16 +25,22 @@ namespace SimplyLocalize
             void Error(string code, string path, string message) => issues.Add(new(LocalizationIssueSeverity.Error, code, path, message));
             void Warning(string code, string path, string message) => issues.Add(new(LocalizationIssueSeverity.Warning, code, path, message));
             var identities = new HashSet<string>(StringComparer.Ordinal);
-            void Identity(string id, string path)
+            void Identity(string id, string path, int entry = -1)
             {
-                if (!LocalizationIdentity.IsValid(id)) Error("invalid-id", path, "Expected a non-empty canonical GUID identity.");
-                else if (!identities.Add(id)) Error("duplicate-id", path, "Identity is already used: " + id);
+                bool valid = LocalizationIdentity.IsValid(id);
+                if (valid && identities.Add(id)) return;
+                if (entry >= 0) path = $"{path}.entries[{entry}].id";
+                if (!valid) Error("invalid-id", path, "Expected a non-empty canonical GUID identity.");
+                else Error("duplicate-id", path, "Identity is already used: " + id);
             }
-            void Name(string name, string path)
+            bool ValidName(string name)
             {
-                if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name.Any(char.IsControl))
-                    Error("invalid-name", path, "Expected a non-empty name without surrounding whitespace or control characters.");
+                if (string.IsNullOrEmpty(name) || char.IsWhiteSpace(name[0]) || char.IsWhiteSpace(name[name.Length - 1])) return false;
+                foreach (char c in name) if (char.IsControl(c)) return false;
+                return true;
             }
+            const string invalidName = "Expected a non-empty name without surrounding whitespace or control characters.";
+            void Name(string name, string path) { if (!ValidName(name)) Error("invalid-name", path, invalidName); }
             void Source(LocalizationSourceReference source, string path, bool appearance)
             {
                 if (source == null) { Error("empty-source", path, "Source is empty."); return; }
@@ -45,6 +51,9 @@ namespace SimplyLocalize
                 else if (source.ProviderId == LocalizationSourceReference.ResourcesProvider &&
                     !LocalizationResourceAddress.IsValid(source.Address))
                     Error("invalid-address", path, "Resources requires an exact relative address, without traversal or a trailing '/'.");
+                if (!string.IsNullOrEmpty(source.AssetGuid) && (source.ProviderId != LocalizationSourceReference.AddressablesProvider ||
+                    !LocalizationIdentity.IsValid(source.AssetGuid)))
+                    Error("invalid-asset-guid", path, "Expected an Addressables asset GUID.");
                 if (!Enum.IsDefined(typeof(LocalizationSourceKind), source.Kind) || (source.Kind == LocalizationSourceKind.Appearance) != appearance)
                     Error("invalid-source-kind", path, appearance ? "A language appearance must use an Appearance source." : "A content set accepts text/asset tables, not language appearance sources.");
             }
@@ -74,13 +83,17 @@ namespace SimplyLocalize
                 Identity(set.Id, path + ".id"); Name(set.Name, path + ".name");
                 if (set.Id != null && !sets.ContainsKey(set.Id)) sets.Add(set.Id, set);
                 var keys = new HashSet<string>(StringComparer.Ordinal);
-                for (int e = 0; e < set.Entries.Count; e++)
+                var entries = set.Entries;
+                for (int e = 0; e < entries.Count; e++)
                 {
-                    var entry = set.Entries[e]; string entryPath = path + $".entries[{e}]";
-                    if (entry == null) { Error("empty-entry", entryPath, "Entry is empty."); continue; }
-                    Identity(entry.Id, entryPath + ".id"); Name(entry.Key, entryPath + ".key");
-                    if (!keys.Add(entry.Key ?? "")) Error("duplicate-key", entryPath, "Keys must be unique inside a set.");
-                    if (!Enum.IsDefined(typeof(LocalizationEntryKind), entry.Kind)) Error("invalid-entry-kind", entryPath, "Unknown entry kind.");
+                    // Catalogs can contain tens of thousands of entries. Format paths only for issues.
+                    var entry = entries[e];
+                    if (entry == null) { Error("empty-entry", $"{path}.entries[{e}]", "Entry is empty."); continue; }
+                    Identity(entry.Id, path, e);
+                    if (!ValidName(entry.Key)) Error("invalid-name", $"{path}.entries[{e}].key", invalidName);
+                    if (!keys.Add(entry.Key ?? "")) Error("duplicate-key", $"{path}.entries[{e}]", "Keys must be unique inside a set.");
+                    if (entry.Kind != LocalizationEntryKind.Text && entry.Kind != LocalizationEntryKind.Asset)
+                        Error("invalid-entry-kind", $"{path}.entries[{e}]", "Unknown entry kind.");
                 }
                 var sourceLanguages = new HashSet<string>(StringComparer.Ordinal);
                 for (int s = 0; s < set.Sources.Count; s++)
@@ -97,7 +110,7 @@ namespace SimplyLocalize
                             Error("duplicate-source", sourcePath, "Source address is repeated for this language.");
                     }
                 }
-                if (set.Entries.Count > 0 && set.Sources.Count == 0)
+                if (entries.Count > 0 && set.Sources.Count == 0)
                     Warning("no-sources", path, "This set has entries but no language sources yet.");
             }
 

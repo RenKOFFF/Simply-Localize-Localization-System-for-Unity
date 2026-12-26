@@ -22,9 +22,9 @@ namespace SimplyLocalize.Editor.Windows
         internal GoogleSheetPreviewView(Button apply, Action choiceChanged)
         {
             this.choiceChanged = choiceChanged;
-            LanguagePickerStyle.Card(this);
+            LocalizationEditorStyle.Card(this);
             var heading = Row();
-            var title = LanguagePickerStyle.Heading("Sync preview"); title.style.flexGrow = 1;
+            var title = LocalizationEditorStyle.Heading("Sync preview"); title.style.flexGrow = 1;
             heading.Add(title); heading.Add(apply); Add(heading);
             summary.style.whiteSpace = WhiteSpace.Normal; summary.style.marginBottom = 6; Add(summary);
 
@@ -112,7 +112,7 @@ namespace SimplyLocalize.Editor.Windows
             var d = changes.selectedItem as SheetDifference;
             detail.style.display = d == null ? DisplayStyle.None : DisplayStyle.Flex;
             if (d == null) return;
-            var key = LanguagePickerStyle.Heading(d.Key); key.enableRichText = false; key.style.whiteSpace = WhiteSpace.Normal;
+            var key = LocalizationEditorStyle.Heading(d.Key); key.enableRichText = false; key.style.whiteSpace = WhiteSpace.Normal;
             AddCopyMenu(key, "Copy key");
             detail.Add(key);
             AddComparison("Field", "Unity", "Google Sheets", true);

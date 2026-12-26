@@ -90,30 +90,33 @@ namespace SimplyLocalize
         internal void TrackLoaded(string address, string language, Object asset)
         {
             EnsureSession();
-            if (!Addresses.TryGetValue(address, out var source)) Addresses.Add(address, source = new Address());
-            if (!ReferenceEquals(source.Root, asset))
+            // Protect other in-flight owners even if this caller rejects the asset.
+            if (Addresses.TryGetValue(address, out var source) && (source.Pending.Count > 1 || !source.Pending.Contains(this)))
             {
-                if (!ReferenceEquals(source.Root, null))
+                foreach (var lease in source.Pending.ToArray())
                 {
-                    int previous = source.Root.GetInstanceID();
-                    var aliases = RootAddresses[previous];
-                    aliases.Remove(address);
-                    if (aliases.Count == 0) RootAddresses.Remove(previous);
-                }
-                source.Root = asset;
-                if (!ReferenceEquals(asset, null))
-                {
-                    int id = asset.GetInstanceID();
-                    if (!RootAddresses.TryGetValue(id, out var aliases))
-                        RootAddresses.Add(id, aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                    aliases.Add(address);
+                    if (lease == this) continue;
+                    try { lease.Track(asset, address, lease.pendingSources.TryGetValue(address, out var code) ? code : language); }
+                    catch (Exception error) { lease.loadFailure ??= error; }
                 }
             }
-            // Protect every in-flight owner before the first completed caller can close its context.
-            foreach (var lease in source.Pending.ToArray())
-                try { lease.Track(asset, address, lease.pendingSources.TryGetValue(address, out var code) ? code : language); } catch (Exception error) { lease.loadFailure ??= error; }
             Track(asset, address, language);
             if (loadFailure != null) throw loadFailure;
+            // Only a tracked root can clear its address on last release. Failed loads must not pin it.
+            if (asset == null || ReferenceEquals(source?.Root, asset)) return;
+            if (source == null) Addresses.Add(address, source = new Address());
+            if (!ReferenceEquals(source.Root, null))
+            {
+                int previous = source.Root.GetInstanceID();
+                var previousAliases = RootAddresses[previous];
+                previousAliases.Remove(address);
+                if (previousAliases.Count == 0) RootAddresses.Remove(previous);
+            }
+            source.Root = asset;
+            int id = asset.GetInstanceID();
+            if (!RootAddresses.TryGetValue(id, out var aliases))
+                RootAddresses.Add(id, aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            aliases.Add(address);
         }
 
         private static bool RequiresBorrowedOwnership(Object asset)
@@ -187,8 +190,9 @@ namespace SimplyLocalize
             {
                 var entry = pair.Value;
                 if (entry.Users != 0) { if (LocalizationResourceDiagnostics.RecordingEnabled) LocalizationResourceDiagnostics.Record(this, LocalizationResourceEventKind.Retained, pair.Key, entry.Asset != null ? entry.Asset.name : null, "Another live context retains this object."); continue; }
-                // A canceled LoadAudioData may still be running. New contexts can retain the same entry meanwhile.
-                while (generation == Generation && entry.Users == 0 && entry.Asset is AudioClip clip && clip != null && clip.loadState == AudioDataLoadState.Loading)
+                // Only an actual unload needs to wait for audio. A purely borrowed clip can keep loading for its external owner.
+                while (entry.UnloadWhenUnused && generation == Generation && entry.Users == 0
+                    && entry.Asset is AudioClip clip && clip != null && clip.loadState == AudioDataLoadState.Loading)
                 { Stage = LocalizationResourceStage.WaitingForAudio; await Task.Yield(); }
                 if (generation != Generation) { closing = null; origins.Clear(); Stage = LocalizationResourceStage.Released; LocalizationResourceDiagnostics.Forget(this); return; }
                 if (entry.Users != 0) continue;

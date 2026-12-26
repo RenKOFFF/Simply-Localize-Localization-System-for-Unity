@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simply Localize · Сравнение редактора</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e8edf5;background:#12151a;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100%,2100px);padding:clamp(12px,2.1vw,36px);margin:auto}
+header,nav,section,.selector,fieldset{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}
+h1{font-size:20px;margin:0;font-weight:600;letter-spacing:-.3px}
+small,p,figcaption{color:#b4bfce}
+nav{justify-content:space-between;padding:15px 0;border-block:1px solid #343943;background:#12151a}
+button,select,fieldset{color:inherit;background:#1f242c;border:1px solid #3c4656;border-radius:7px;line-height:1;font-family:inherit;font-size:15px}
+button,select,label{cursor:pointer;padding:9px 14px;min-height:38px}
+label{display:inline-flex;align-items:center;border-radius:6px}
+button:hover,select:hover,label:hover{background:#303e4d}
+button{font-size:18px}
+select{max-width:60vw}
+fieldset{gap:0;flex-wrap:nowrap;margin:0;padding:0}
+input{position:absolute;opacity:0}
+label:has(:checked){background:#285e93;color:white}
+label:has(:focus-visible),:focus-visible{outline:2px solid #81b4ec;outline-offset:2px}
+.selector{gap:6px}
+section{gap:12px}
+p{min-height:1.5em;margin:16px 0 24px;max-width:1100px}
+article{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:clamp(10px,1.3vw,22px)}
+figure{margin:0;flex:1 1 635px;min-width:0;max-width:700px}
+body:has(#wide:checked) figure{flex-basis:910px;max-width:1000px}
+body:has(#before:checked) .after,body:has(#after:checked) .before{display:none}
+figcaption{font-size:15px;font-weight:600;padding:0 0 10px 0}
+.after figcaption{color:#9bcaff}
+img{display:block;width:100%;height:auto;outline:1px solid #454c56}
+a{cursor:zoom-in}
+footer{color:#9aa8ba;text-align:center;margin-top:18px;font-size:14px}
+@media(min-height:680px) and (min-width:700px){nav{position:sticky;top:0;z-index:1}}
+@media(max-width:980px){footer{display:none}}
+</style>
+<main>
+<header><h1>Simply Localize · До и после</h1><small>Unity 6000.0.62f1 · Windows</small></header>
+<nav aria-label="Сравнение экранов">
+<div class="selector">
+<button aria-label="Предыдущий экран" id="prev">←</button>
+<select aria-label="Экран" id="page"></select>
+<button aria-label="Следующий экран" id="next">→</button>
+</div>
+<section>
+<fieldset aria-label="Размер окна">
+<label><input name="width" type="radio" checked>700 × 550</label>
+<label><input name="width" type="radio" id="wide">1000 × 708</label>
+</fieldset>
+<fieldset aria-label="Режим сравнения">
+<label><input name="mode" type="radio" id="before">До</label>
+<label><input name="mode" type="radio" checked>Оба</label>
+<label><input name="mode" type="radio" id="after">После</label>
+</fieldset>
+</section>
+</nav>
+<p aria-live="polite"></p>
+<article>
+<figure class="before"><figcaption>До</figcaption><a target="_blank" rel="noopener"><img alt=""></a></figure>
+<figure class="after"><figcaption>После</figcaption><a target="_blank" rel="noopener"><img alt=""></a></figure>
+</article>
+<footer>Нажмите на снимок, чтобы открыть оригинал. Клавиши ← и → переключают экраны.</footer>
+</main>
+<script>
+const pages = [
+  [
+    "coverage",
+    "Coverage",
+    "Канал и набор относятся только к Overview. Поэтому выбор режима стоит выше этих полей. В Translations и Tools оба режима используют общие настройки.",
+    "7242571"
+  ],
+  [
+    "fallback",
+    "Coverage · ассеты",
+    "В Overview выбран тип Assets. При возврате из C# Usages сохраняются канал, набор и фильтры по типу данных и языку.",
+    "7242571"
+  ],
+  [
+    "auto",
+    "Auto Localize",
+    "Настройки поиска собраны на тёмной подложке. Вверху видны язык новых записей, набор и кнопка Scan for text.",
+    "5c6645b"
+  ],
+  [
+    "scan",
+    "Auto Localize · результаты",
+    "После сканирования ключи открываются в отдельной карточке. Выбор строк и Preview changes находятся над списком. Повторный поиск остаётся доступен.",
+    "5c6645b"
+  ],
+  [
+    "sheets",
+    "Tools · Google Sheets",
+    "В Tools активная подвкладка выделена так же, как в Translations и Coverage. Синяя кнопка подключения остаётся на месте.",
+    "367cdfd"
+  ],
+  [
+    "usages",
+    "Coverage · C# Usages",
+    "Поиск по C# охватывает весь проект. Переключатель режимов остаётся на месте, а строку выбора канала и набора заменяет рабочая область поиска.",
+    "7242571"
+  ],
+  [
+    "csv",
+    "Tools · CSV",
+    "Активная подвкладка CSV выделена полужирным шрифтом и синей линией. Импорт начинается с предпросмотра.",
+    "367cdfd"
+  ],
+  [
+    "preview",
+    "CSV · предпросмотр",
+    "При прокрутке длинного предпросмотра строка Google Sheets и CSV остаётся над списком. Число на кнопке учитывает скрытые фильтром изменения.",
+    "367cdfd"
+  ],
+  [
+    "diagnostics",
+    "Diagnostics",
+    "У счётчиков те же размеры и отступы, что в Coverage. Под ними видно, как начать отслеживание ресурсов.",
+    "5c6645b"
+  ],
+  [
+    "languages",
+    "Languages",
+    "Выбор основных языков и кнопка добавления относятся ко всему списку. Подложка выделяет каждый язык и его настройки.",
+    "a032627"
+  ],
+  [
+    "appearance",
+    "Appearance",
+    "Язык и действие для создания профиля расположены прямо на странице. Существующий профиль можно подключить ниже.",
+    "a032627"
+  ],
+  [
+    "profile",
+    "Appearance · профиль",
+    "Выбор языка и источника задаёт контекст для всех четырёх групп настроек. Фон отделяет группы друг от друга.",
+    "a032627"
+  ],
+  [
+    "translations",
+    "Translations · текст",
+    "У карточек языков и нижней панели те же отступы, что в редакторе ассетов. Сохранение и отмена остаются на экране при прокрутке.",
+    "5c6645b"
+  ],
+  [
+    "assets",
+    "Assets · первый ключ",
+    "Поле первого ключа и подсказка используют всю ширину рабочей области. После создания записи поле переходит под список ключей.",
+    "a032627"
+  ],
+  [
+    "assetdata",
+    "Assets · предпросмотр",
+    "Назначение ассета, резервное значение и предпросмотр каждого языка собраны на одной подложке.",
+    "5c6645b"
+  ],
+  [
+    "sources",
+    "Sources",
+    "Выбор способа загрузки, подключение и поиск относятся ко всему набору. У каждого языка остаётся отдельная карточка с файлами и действиями.",
+    "a032627"
+  ],
+  [
+    "settings",
+    "Settings",
+    "У первой карточки теперь тот же отступ от вкладок, что и на других экранах. Раскладка самой формы языковых пакетов сохранена.",
+    "5c6645b"
+  ],
+  [
+    "setup",
+    "Setup",
+    "После выбора языков основное действие — Create localization. Дополнительный язык можно добавить в заголовке блока Languages.",
+    "5c6645b"
+  ]
+];
+const menu = document.getElementById('page');
+const wide = document.getElementById('wide');
+for (const [i, [id, title]] of pages.entries()) menu.add(new Option((i+1)+' / '+pages.length+'   '+title, id));
+function selectScreen() {
+  const index = pages.findIndex(([id]) => id === location.hash.slice(1));
+  menu.selectedIndex = Math.max(0, index);
+  render();
+}
+function render() {
+  const [id, title, caption, baseline] = pages[menu.selectedIndex];
+  document.querySelector('p').textContent = caption;
+  document.querySelector('.before figcaption').textContent = 'До · '+baseline;
+  for (const figure of document.querySelectorAll('figure')) {
+    const path = 'images/editor-review/'+id+(wide.checked?'':'-narrow')+'-'+figure.className+'.png';
+    figure.querySelector('a').href = path;
+    const img = figure.querySelector('img');
+    img.src = path;
+    img.alt = title+' · '+figure.querySelector('figcaption').textContent;
+  }
+}
+function move(step) {
+  menu.selectedIndex = (menu.selectedIndex + step + pages.length) % pages.length;
+  render();
+}
+document.getElementById('prev').onclick = () => move(-1);
+document.getElementById('next').onclick = () => move(1);
+menu.onchange = render;
+document.querySelectorAll('[name="width"]').forEach(input => input.onchange = render);
+document.addEventListener('keydown', e => {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.target.matches('select,input')) return;
+  if (e.key === 'ArrowLeft') move(-1);
+  if (e.key === 'ArrowRight') move(1);
+});
+window.addEventListener('hashchange', selectScreen);
+selectScreen();
+</script>
+</html>

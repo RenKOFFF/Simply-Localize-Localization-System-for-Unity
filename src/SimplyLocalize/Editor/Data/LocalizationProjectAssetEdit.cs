@@ -93,6 +93,7 @@ namespace SimplyLocalize.Editor.Data
             foreach (var asset in modified)
             {
                 if (asset.Bytes == null) ValidateNewAddress(asset.Path);
+                if (asset.Draft is LocalizationAssetTable table) table.ReadValidated(asset.Path);
                 using var serialized = new SerializedObject(asset.Draft); var property = serialized.GetIterator();
                 while (property.Next(true))
                     if (property.propertyType == SerializedPropertyType.ObjectReference && property.objectReferenceValue != null

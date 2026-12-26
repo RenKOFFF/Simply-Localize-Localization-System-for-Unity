@@ -10,7 +10,7 @@ public sealed class ChapterAudioProbe : MonoBehaviour
 {
     public string channel, set;
 #if TEST_ADDRESSABLES
-    public string tableGuid;
+    public string tableGuid, textSet;
 #endif
     public GameObject first, second;
     public AudioSource source;
@@ -23,14 +23,29 @@ public sealed class ChapterAudioProbe : MonoBehaviour
             var runtime = Localization.Runtime;
             AudioClip Current() => runtime.GetAsset<AudioClip>("Diary/Voice", channel, set);
             Check(Current() == null && Localization.Get("Diary/Subtitle") == "Hello", "Initial content");
+            Debug.Log("PASS: initial localized text");
+#if TEST_ADDRESSABLES
+            Check(!Localization.HasKeyInSet(textSet, "Wave"), "On-demand table loaded prematurely");
+            var texts = await runtime.AcquireSetAsync(Localization.Config.MainChannelId, textSet);
+            Check(Localization.GetFromSet(textSet, "Wave", 4) == "Wave 4" && !Localization.HasKey("Wave"), "Explicit text lookup");
+#endif
             first.SetActive(true);
             first.SetActive(false);
             first.SetActive(true);
             await Until(() => source.clip != null);
             var loaded = source.clip;
             Check(loaded == Current() && loaded.name == "Narration" && loaded.loadState == AudioDataLoadState.Loaded, "Prepared chapter audio");
+            Debug.Log("PASS: rapid chapter re-entry");
             await Localization.SetLanguageAsync("ru");
             Check(Localization.Get("Diary/Subtitle") == "Привет" && source.clip == loaded, "Independent subtitles");
+#if TEST_ADDRESSABLES
+            Check(Localization.CurrentAppearance != null, "Migrated appearance missing");
+            Check(Localization.GetFromSet(textSet, "Wave", 4) == "Волна 4", "On-demand text switch");
+            Check(Localization.GetFromSet(textSet, "OnlyEnglish") == "Fallback", "Fallback text missing");
+            await texts.ReleaseAsync();
+            Check(!Localization.HasKeyInSet(textSet, "Wave"), "Released text still active");
+#endif
+            Debug.Log("PASS: switched language");
             second.SetActive(true);
             // Acquire a barrier on the same channel so the second object's request has committed.
             var barrier = await runtime.AcquireSetAsync(channel, set);

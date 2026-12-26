@@ -14,14 +14,31 @@ using UnityEngine.UIElements;
 namespace SimplyLocalize.Integrations.Editor
 {
     [InitializeOnLoad]
-    public sealed class AddressableTableAuthoring : ILocalizationEditorTableWriter
+    public sealed class AddressableTableAuthoring : ILocalizationEditorTableWriter, ILocalizationEditorTextReader
     {
         private const string GroupName = "Simply Localize Tables";
 
         static AddressableTableAuthoring()
         {
-            LocalizationEditorReaders.Register(AddressableTableProvider.Id, assets: new AddressableTableAuthoring());
+            var reader = new AddressableTableAuthoring();
+            LocalizationEditorReaders.Register(AddressableTableProvider.Id, reader, reader,
+                source => AssetDatabase.LoadAssetAtPath<LocalizationAppearance>(reader.ResolveTablePath(source)));
+            SimplyLocalize.Editor.PlayerSheetIndexBuild.IsBundledAddressable = source =>
+            {
+                var settings = AddressableAssetSettingsDefaultObject.Settings;
+                var entry = settings?.FindAssetEntry(source.LoadKey, true);
+                return entry != null && LocalMigration.Local(settings, entry.parentGroup, true);
+            };
             ProjectSettingsView.OptionalSourceControls += AddControls;
+            MigrationBackup.Restored += LocalMigration.InvalidateRestoredCatalog;
+            ProjectSettingsView.MigrationControls += (root, config, run) =>
+            {
+                if (!AddressableAssetSettingsDefaultObject.SettingsExists)
+                    root.Add(new Button(() => run(() => AddressableAssetSettingsDefaultObject.GetSettings(true)))
+                        { text = "Create Addressables settings" });
+                else root.Add(new Button(() => LocalMigrationWindow.Open(config, run))
+                    { text = "Migrate to Addressables (Local)…", name = "previewLocalMigration" });
+            };
         }
 
         private static void AddControls(VisualElement root, LocalizationProjectConfig config, string setId, Func<string> language, Action<Action> run)
@@ -83,6 +100,7 @@ namespace SimplyLocalize.Integrations.Editor
             if (table == null || !AssetDatabase.IsMainAsset(table)) throw new ArgumentException("Select a saved localization table.");
             string path = AssetDatabase.GetAssetPath(table);
             ValidatePath(path);
+            ResourcesEditorAssetReader.ReadTable(path, table);
             using var edit = new LocalizationProjectAssetEdit(config);
             var set = edit.Draft.Sets.Single(s => s.Id == setId);
             language = LocalizationLanguageCode.Normalize(language);
@@ -93,7 +111,10 @@ namespace SimplyLocalize.Integrations.Editor
             if (sources.Any(s => s.ProviderId == AddressableTableProvider.Id && s.Address == guid))
                 throw new InvalidOperationException("Table is already connected for this language.");
             var existing = settings.FindAssetEntry(guid, true);
-            var group = existing?.parentGroup ?? settings.FindGroup(GroupName);
+            var group = existing?.parentGroup;
+            string newName = GroupName;
+            for (int i = 2; group == null && settings.FindGroup(newName) != null; i++)
+                newName = GroupName + " " + i;
             bool createdGroup = group == null;
             bool addedEntry = false;
             LocalizationProjectChange change;
@@ -101,7 +122,7 @@ namespace SimplyLocalize.Integrations.Editor
             {
                 if (createdGroup)
                 {
-                    group = settings.CreateGroup(GroupName, false, false, true, null, typeof(BundledAssetGroupSchema), typeof(ContentUpdateGroupSchema));
+                    group = settings.CreateGroup(newName, false, false, true, null, typeof(BundledAssetGroupSchema), typeof(ContentUpdateGroupSchema));
                     group.GetSchema<BundledAssetGroupSchema>().BundleMode = BundledAssetGroupSchema.BundlePackingMode.PackSeparately;
                 }
                 var schema = group.GetSchema<BundledAssetGroupSchema>();
@@ -132,12 +153,15 @@ namespace SimplyLocalize.Integrations.Editor
 
         public string ResolveTablePath(LocalizationSourceReference source)
         {
-            var entry = AddressableAssetSettingsDefaultObject.Settings?.FindAssetEntry(source.Address, true);
+            var entry = AddressableAssetSettingsDefaultObject.Settings?.FindAssetEntry(source.LoadKey, true);
             var schema = entry?.parentGroup.GetSchema<BundledAssetGroupSchema>();
             if (schema == null || !schema.IncludeInBuild || !schema.IncludeGUIDInCatalog)
                 throw new InvalidOperationException("Missing Addressables catalog entry for table " + source.Address);
             return entry.AssetPath;
         }
+
+        LocalizationEditorTextSource ILocalizationEditorTextReader.Read(LocalizationSourceReference source) =>
+            ResourcesEditorTextReader.ReadFile(ResolveTablePath(source));
 
         public LocalizationEditorAssetSource Read(LocalizationSourceReference source)
         {

@@ -6,11 +6,13 @@ Simply Localize translates text and Unity assets. A project can use one language
 
 [Русский](README_RU.md) · [Changelog](CHANGELOG.md)
 
-[Installation](#installation) · [Quick start](#quick-start) · [Editor](#editor-window) · [Runtime API](#runtime-api) · [Formatting](#pluralization--parameters) · [Upgrading](#upgrading-from-202)
+[Installation](#installation) · [Quick start](#quick-start) · [Sources](#sources-and-updates-after-release) · [Editor](#editor-window) · [Runtime API](#runtime-api) · [Formatting](#pluralization--parameters) · [Upgrading](#upgrading-from-202)
 
 ## Installation
 
-This guide covers **2.3.2**. OpenUPM installs the published release. To install from a local checkout, select **Package Manager → + → Install package from disk** and open `src/SimplyLocalize/package.json`.
+**[Simply Localize 2.4.0](https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity/releases/tag/2.4.0)** · Unity 2021.3+
+
+When upgrading, run **Diagnostics → Entry lookup → Check tables** to check existing translations and assets. See the [changelog](CHANGELOG.md) for changes to JSON validation and language events.
 
 ### Via OpenUPM
 
@@ -37,17 +39,17 @@ openupm add com.renkoff.simply-localize
     }
   ],
   "dependencies": {
-    "com.renkoff.simply-localize": "2.3.2"
+    "com.renkoff.simply-localize": "2.4.0"
   }
 }
 ```
 
 ### Via Package Manager (Git URL)
 
-For a Git installation, use the package subdirectory and replace `<revision>` with a published tag or a commit available on your remote.
+In **Package Manager → +**, choose **Install package from Git URL** and paste the following URL.
 
 ```text
-https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity.git?path=/src/SimplyLocalize#<revision>
+https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity.git?path=/src/SimplyLocalize#2.4.0
 ```
 
 ## Quick start
@@ -55,7 +57,10 @@ https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity.git?pa
 1. Open **Window → Simply Localize → Localization Editor**. In Setup, select the languages, choose default and fallback, then click **Create localization**. Setup creates `Assets/SimplyLocalize/Resources/SimplyLocalizeSettings.asset`.
 2. Keep **Main / Common** selected. In **Translations**, add `Menu/Play`, enter a value for each language, and save.
 3. Add `LocalizedText` to a TMP or legacy Text object and select the entry. Enter Play Mode and switch the Main language to check both values. Use **Translations → Assets** for sprites and audio clips.
-4. For existing files, connect the JSON or asset table under **Settings → Content sets → Connect a source**, select the language and register the keys. JSON can also be edited outside Unity and reread with **Reload from disk**.
+
+![Translations showing Menu/Play in three languages](docs/images/translations-main.png)
+
+**Already have translations?** Select the channel and content set, then click **Sources** next to the set selector. Click **+ Connect** beside the language, choose the JSON or asset table and register the keys. In the Unity editor, **Reload from disk** rereads JSON after external edits.
 
 A **channel** chooses a language. A **content set** groups entries loaded together. If only English voice exists, create an independent Voice channel with `en` and connect the set containing the clips. Keep subtitles in Main with `en` and `ru`. For a chapter the game loads later, enable its set for that channel and acquire it when entering the chapter.
 
@@ -73,7 +78,43 @@ A **channel** chooses a language. A **content set** groups entries loaded togeth
 }
 ```
 
+## Sources and updates after release
+
+A source identifies a table for a language. Its provider loads and releases the data. A set can have multiple tables. Defining the same registered key in two base tables for the same set and language causes a duplicate-key error.
+
+| Goal | Setup |
+| --- | --- |
+| Ship menus and small tables with the game | Keep **Main / Common** and **Resources**. Setup creates the initial JSON files. |
+| Load voice or art by chapter | Create a [separate set](#chapter-voice-with-addressables), choose **When needed** and acquire it before showing the screen. Choose **By language and set** in the [migration wizard](#migrate-a-project-to-local-addressables) for separate bundles. |
+| Publish text fixes after release | Link a release worksheet in [Google Sheets](#google-sheets) before building. **In background** shows local text immediately and applies verified updates on the next launch. |
+| Let players add languages or fix individual lines | [Export a template](#player-language-packs) in **Settings → Language packs**. |
+
+### Player language packs
+
+Players can install several packs together, for example a new Polish translation and a Russian correction. A file can cover **all content sets in Main**, including chapters loaded on demand. Other channels keep their own text, even when they follow Main’s language.
+
+![Exporting a Polish translation template with English fallback in Settings](docs/images/language-packs.png)
+
+1. In **Settings → Language packs**, enable **Load packs in Main** before building. Set **Template** to **Add language** or **Override translations**. **Advanced** fields fill in automatically.
+2. Click **Export template…** and share the `.slang.json` file. Translate only `value`. Keep IDs and placeholders intact. Leave untranslated lines blank.
+3. On desktop, copy the translation to `LocalizationLanguagePacks.DirectoryPath` and restart. On Android and WebGL, connect an import button to `LanguagePackImporter.PickFile()`.
+
+Build the language menu after initialization.
+
+```csharp
+var runtime = await Localization.InitializeAsync(config);
+foreach (var code in runtime.GetAvailableLanguages())
+    Debug.Log($"{runtime.GetLanguageDisplayName(code)} ({code})");
+// When the player selects a language, await Localization.SetLanguageAsync(code).
+```
+
+Use one file per language, up to 2 MiB each, 32 files and 8 MiB total. For a custom picker, call `ImportJson(json)` and handle `OnInstalled` and `OnError`. For custom storage, `LocalizationRuntimeOptions.LanguagePackJson` replaces folder discovery. See the [Russian pack guide](docs/LANGUAGE_PACKS_RU.md) and [platform matrix](docs/LANGUAGE_PACK_PLATFORMS_RU.md).
+
+To rescan packs, restart or call `Localization.InitializeAsync(config, ...)`. Use `Localization.ReloadAsync()` for Main and FollowMain or `Localization.Runtime.ReloadAsync(channelId)` for an independent channel. Reload keeps the current packs and skips Sheets sync.
+
 ## Editor Window
+
+[Before and after screenshots](docs/EDITOR_REVIEW_RU.md) show each screen at two window sizes.
 
 The window edits one project configuration. Select a channel and content set for content
 work; this Editor selection does not change the language of a running game.
@@ -85,7 +126,7 @@ With several connected text tables, use the **Table** selector above the key lis
 
 Choose an entry in the searchable, virtualized list, then edit its language values and
 description in the detail pane. Direct values and fallback results are shown separately.
-Save commits the draft; Cancel discards it. Moving between contexts with pending edits
+Expand **Source** next to a translation to inspect its address. **Save changes** commits the draft. **Discard** cancels the current edit. When other entries have drafts, **Save all** includes those drafts and **Discard current** keeps them. Moving between contexts with pending edits
 offers Save, Cancel or Discard. Reload from disk reads external JSON edits.
 
 Renaming or moving an entry keeps its ID. Components bound by ID do not require scene
@@ -107,6 +148,14 @@ Native table edits support Unity Undo/Redo.
 
 ### Languages Tab
 
+Use **Available** to enable a language for the selected channel. Expand a row to change the language name, system mapping or fallback. **Remove from project** affects all channels.
+
+For multiple sets or channels, **Languages → Add language** shows a plan before writing. Select channels and a fallback per channel. Check **Create** for new JSON or **Reuse** for an existing file. Uncheck a table to skip it. Shared sets appear once. One **Undo** reverses the addition.
+
+![Adding German to Common and Levels with channel and fallback settings](docs/images/add-language-plan.png)
+
+After migration, opt in to new JSON in Resources. When Common has a unique path, **Create or reuse Common.json for new languages in Main** can preselect that file. Check Sheets columns, then rerun **Settings → Content delivery** and rebuild Addressables. Connect custom providers and paths without an identifiable language pattern in **Sources**.
+
 Search the language catalog by names or standard codes, or add a custom language.
 Choose a channel's available languages, default and fallback from the project catalog.
 The window shows built-in, custom or generic plural-rule status; a language name does not
@@ -127,9 +176,15 @@ Unregistered keys are reported separately; failed or malformed sources make the 
 incomplete. Asset presence alone does not prove compatibility with every component type.
 The check does not change runtime state.
 
-**C# Usages** scans game scripts under Assets for the current build target and lists recognized calls. Filter the results by key, method, or file. Click a result to open the call site. **Coverage** checks C# automatically when opened. It selects **Unavailable keys** if any literal key is missing from the lookup set or has the wrong entry type. Otherwise it selects **All calls**. Both views share the scan and keep their own filters. **Rescan** reads the scripts again. Built-in checks cover `Localization.Get`, `HasKey` and `GetAsset<T>` in Main's default set. Under **Custom lookup methods**, enter `GameText.Get` for a first-argument key or `Bind:2` for a second-argument key, then rescan. Wrapper keys can match any set.
+Open **By language** to compare direct translations, fallback and unavailable entries. Click **Open** to edit the affected language or **Why?** to see how the saved entry resolves in [Diagnostics](#diagnostics-tab). **Check saved data** excludes drafts. To include pending changes, use the button showing the number of drafts, for example **Save 2 drafts and check**.
 
-Before saving a rename, click **Find usages in C#** to open the same list filtered by the saved key. The same action is in the key's context menu. Calls through aliases or imported static methods may be missed. Use the **Dynamic calls** filter to inspect computed keys. The scan includes conditional branches in the selected scripts.
+#### C# Usages
+
+Open **Coverage → C# Usages** to search game scripts under Assets for the current build target. The search covers the project. Channel and content set selectors appear only in **Overview**, which keeps your selection and filters when you switch back.
+
+Coverage starts the scan automatically. If a literal key is missing or has the wrong type, the subtab shows the number of affected calls and opens **Unavailable keys**. Choose **All calls** to include the rest. Search by key, method or file and click a result to open the call site. **Rescan** reads the scripts again. Built-in checks cover `Localization.Get`, `HasKey` and `GetAsset<T>` in Main's default set. Under **Custom lookup methods**, enter `GameText.Get` for a first-argument key or `Bind:2` for a second-argument key, then rescan. Wrapper keys can match any set.
+
+Before saving a rename, click **Find usages in C#** to open the same list filtered by the saved key. The same action is in the key's context menu. **Back to text** or **Back to assets** returns to the unsaved edit. Calls through aliases or imported static methods may be missed. Use the **Dynamic calls** filter to inspect computed keys. The scan includes conditional branches in the selected scripts.
 
 ### Auto Localize Tab
 
@@ -143,17 +198,17 @@ After an assembly reload, scan/CSV input is retained but a fresh preview is requ
 #### Google Sheets
 
 1. Enable the Google Sheets API in your Google Cloud project, configure the OAuth consent screen and create a **Desktop app** OAuth client. If the app is in testing, add the translator's Google account as a test user. Download the client JSON and keep it outside the Unity project. [Google setup guide](https://developers.google.com/workspace/guides/create-credentials#desktop-app)
-2. Open **Tools → Google Sheets**, choose the Resources text table in the current channel and set, paste the URL of the worksheet tab (including `gid`) and click **Save link**. Click **Connect Google account**, select the client JSON and sign in with an account that can edit the spreadsheet.
+2. Open **Tools → Google Sheets**, choose the text table in the current channel and set, paste the URL of the worksheet tab (including `gid`) and click **Save link**. Click **Connect Google account**, select the client JSON and sign in with an account that can edit the spreadsheet.
 3. Start with an empty worksheet or use a header such as `EntryId | Key | en | ru` (one heading per cell). Format managed columns as **Plain text** when entering values such as `001`. For a new key, leave `EntryId` blank. To rename an existing key, keep its ID. Other columns can hold translator notes.
 4. Click **Compare with Unity**. The **Direction** column shows **To Google Sheets** for uploads and **To Unity** for downloads. Select a change to compare both values. If both sides changed the same translation, choose the version to keep. Review row removals as well, then click **Apply sync**.
 
-**All tables.** With multiple Resources text tables, **Tools → Google Sheets** opens an overview for the current channel and content set. Expand a row and choose **Edit links…** to configure that table. Opening the overview makes no Google requests.
+**All tables.** With multiple supported text tables (Resources or local Addressables), **Tools → Google Sheets** opens an overview for the current channel and content set. Language files in one table can span Resources and local Addressables. Migration keeps the worksheet link. When adding a language, review the columns and reapply the release link. Expand a row and choose **Edit links…** to configure that table. Opening the overview makes no Google requests.
 
 - **Compare with Unity** previews working sheets together. Select whole tables to sync. Expand a conflict to choose the Unity or Google Sheets value. You can apply other tables while a conflict remains open.
 - **Publish…** lets you select tables or individual release changes. **Sync first** means the working sheet has incoming changes to review. **CSV only** needs an editable tab for publishing. **Direct** means the working tab is already the release.
 - Each selected table is checked and applied separately. If a table fails, review its error and preview again. Completed tables stay applied.
 
-Commit `ProjectSettings/SimplyLocalize/GoogleSheets/` with the translations so teammates share the link and last successful comparison. **Unlink** clears this saved state and keeps both copies of the translations. On Windows the editor remembers Google sign-in for each project in the current user’s Windows Credential Manager. Existing connected sessions are saved after recompilation. Reopen the same project and preview as usual. **Disconnect** removes its saved sign-in. On macOS and Linux the session lasts until Unity closes. If Google expires or revokes the grant, connect again.
+Commit `ProjectSettings/SimplyLocalize/GoogleSheets/` with the translations so teammates share the link and last successful comparison. **Unlink** clears this saved state and keeps both copies of the translations. On Windows the editor remembers Google sign-in for each project in the current user’s Windows Credential Manager. Existing connected sessions are saved after recompilation. Reopen the same project and preview as usual. **Disconnect account** removes its saved sign-in. On macOS and Linux the session lasts until Unity closes. If Google expires or revokes the grant, connect again.
 
 If either copy changes after preview or a request fails, preview again before retrying. Other people can still edit the sheet during Apply. Unity Undo affects local changes only.
 
@@ -163,12 +218,14 @@ If either copy changes after preview or a request fails, preview again before re
 
 **Publish one tab as CSV.** In Google Sheets choose **File → Share → Publish to web**, select the **Battle** tab and **CSV**, then click **Publish**. Paste the resulting URL into **Release link** and click **Apply link**. The game reads the published tab. To publish from Unity as well, choose **Enable publishing…**, paste the editable link from the same tab, and click **Apply link**. [Google instructions](https://support.google.com/docs/answer/183965)
 
-**Google Sheets updates** applies project-wide. **Off** uses bundled translations with no worksheet requests. **In background** uses local text immediately and stages a validated download for the next launch. **Wait at every launch** checks Google even with a warm cache and uses the fresh translation in the same session. Startup tables share a three-second network budget. Failure falls back to compatible cached text, then the build. On-demand sets check their tables on first use in each session.
+**Game updates** applies project-wide. **Off** uses bundled translations with no worksheet requests. **In background** uses local text immediately and stages a validated download for the next launch. **Wait at every launch** checks Google even with a warm cache and uses the fresh translation in the same session. Startup tables share a three-second network budget. Failure falls back to compatible cached text, then the build. On-demand sets check their tables on first use in each session.
+
+**How the player checks updates.** With player updates enabled, the build prepares a small validation index for each eligible worksheet in the default startup config. It contains entry IDs and expected parameters. A new CSV can then be checked without loading every linked language file. Build the player and local Addressables content from the same revision. Remote groups, custom providers, Android, WebGL and unavailable or incompatible indexes use the existing validation path. No extra download is needed for an index.
 
 #### CSV
 
 - Export to CSV (for translation services)
-- **Import CSV** opens a file for review. **Apply all changes** saves the reviewed changes.
+- **Preview import…** opens a file for review. Filters narrow the list. **Apply all changes** saves the total shown on the button, including hidden rows.
 
 CSV targets the selected channel and content set. Use `Key,en,ru,...`; optional `SetId`, `EntryId`
 and `Description` columns identify the destination, retain identity across renames/moves, and carry notes.
@@ -207,14 +264,37 @@ control/backups for recovery.
 - Automatic startup or explicit bootstrap; optional device-language detection.
 - Channels, Independent/FollowMain mode, available content sets and startup sets.
 - Exact source registrations and visible, read-only stable IDs.
-- **Game View / Simulator language dropdown → Show in Play Mode** — displays a language selector during Play Mode. In Game View, the selector appears over the game preview; in Device Simulator, it is located under **Control Panel → Simply Localize**. Language selection is available after localization is initialized.
+- **Editor preferences → Show language dropdown in Play Mode** displays a language selector after initialization. In Game View, it appears over the game preview. In Device Simulator, open **Control Panel → Simply Localize**.
 - **Game View position** — position of the Game View dropdown: left, center, or right.
+
+### Sources
+
+Use **Sources** next to the content set selector or **Settings → Content sets → Manage sources**. The screen lists text, asset and appearance sources by language. The loading choice applies to the selected channel. Other channels using the same set share its table connections.
+
+![Sources showing the Common set, its startup mode and three language files](docs/images/connect-source.png)
+
+- **+ Connect** selects the language for you. Connect a Resources file, create an empty JSON or asset table, or choose another provider. For text in local Addressables, create or connect a Resources JSON first, then migrate it in **Settings → Content delivery**.
+- **Locate** highlights the file in Project. If a Resources table moved, expand the row, select **Replace…**, choose a file of the same kind and click **Replace link**. This keeps the source order. Replace and disconnect affect only the link, support **Undo** and leave both files intact. For a table used by player updates, first unlink its release in **Tools → Google Sheets** in all affected channels.
+- Search by language, path or provider across the entire selected set. **Show more** reveals the next 24 rows. **Needs attention** narrows results to individual problems, including missing tables even when fallback is intentional. **Refresh** rechecks paths after external moves.
+- **Sheets** on a row indicates the player update link and mode for that channel. Use **Tools → Google Sheets** to edit the links. Use **Coverage** to check individual translations.
 
 ### Diagnostics Tab
 
-Inspect runtime channels, active owners, shared sources, loading and release state.
-Releasing ownership is distinct from proven physical memory reclamation. A provider's
-snapshot cannot account for every external reference or replace Unity's memory profiler.
+Open **Diagnostics → Entry lookup** and enter a key or entry ID. Select a match or click **Inspect**. For assets, set **Expected** to the type your code requests. Expand a source under **Resolution order** to see its address and file, when available.
+
+- **Saved data** follows the selected language's fallback chain using the saved tables. Drafts are excluded. A custom source needs an editor reader.
+- **Running game** reads the current `Localization.Runtime` snapshot in Play Mode. It identifies the winning table, language pack or Google Sheets update without loading a set or switching languages. Click **Inspect** again after a change. Independently created runtimes are outside this lookup.
+- **Diagnostics → Resources** shows ownership, shared sources and pending releases. Use Unity's Memory Profiler to verify physical memory use.
+
+![Entry lookup showing an empty Russian translation and its English fallback](docs/images/entry-diagnostics.png)
+
+#### Check tables before shipping
+
+**Check tables** validates built-in Resources and Addressables tables across the selected config. It checks connected sets, enabled languages and table kinds with registered entries. Custom providers are skipped. The same check runs before a local Addressables migration and before a player build for the startup config at `Assets/SimplyLocalize/Resources/SimplyLocalizeSettings.asset`. Check explicitly supplied configs manually.
+
+Resolve the reported conflict at its source, then run the check again. A registered key may appear in at most one table per set and language. An unassigned asset row still owns its key. Renaming a text or asset entry checks all connected tables of that kind in the set. `LocalizationAssetTable.RenameKey` throws `InvalidOperationException` if the destination is occupied.
+
+Built-in JSON tables require a `translations` object with unique keys. Use strings for translations. The parser also accepts numbers and booleans with invariant formatting and skips `null`. It rejects duplicate properties, nested translation values, trailing content and documents deeper than 64 levels. An empty table is `{"translations":{}}`. A failed reload keeps the last published values.
 
 ## Runtime API
 
@@ -246,6 +326,8 @@ For an independent channel, pass its ID to `runtime.SwitchLanguageAsync(channelI
 Localizes a TextMeshPro or legacy `Text` component.
 
 Select an entry on the component to bind the text to its channel and content set.
+
+For an on-demand set, the label keeps the text from the scene or prefab until the translation is ready. Set that text to a suitable placeholder or leave it empty. If a key really is missing after loading, a string binding still shows the key for diagnosis.
 
 ### FormattableLocalizedText
 
@@ -285,7 +367,9 @@ Localizes an AudioClip on an `AudioSource`. Optionally auto-plays on language ch
 
 ### LocalizedEvent
 
-Invokes a different `UnityEvent` per language. Useful for analytics, localized cutscenes, or any language-specific side-effects.
+Runs the matching `UnityEvent` when the component binds to a ready channel and when its resolved language changes. Loading a chapter or reloading the same language no longer replays the event. Calling `Refresh()` explicitly still runs it.
+
+Use `Localization.OnLanguageChanged` for the initial Main language and subsequent language changes. If a custom UI needs to react to reloaded translations, provider replacements or changes in active sets, subscribe to `Localization.Runtime.Changed` on the current runtime and unsubscribe when detaching. Use `Localization.OnRuntimeChanged` to follow replacement of the runtime itself.
 
 ### LocalizedProfileOverride
 
@@ -316,7 +400,7 @@ workflow and multi-page rules.
 ### Indexed Parameters
 
 ```json
-"Score": "Your score is {0}"
+{ "translations": { "Score": "Your score is {0}" } }
 ```
 
 ```csharp
@@ -326,7 +410,7 @@ Localization.Get("Score", 100);  // "Your score is 100"
 ### Named Parameters
 
 ```json
-"Greeting": "Hello, {playerName}!"
+{ "translations": { "Greeting": "Hello, {playerName}!" } }
 ```
 
 ```csharp
@@ -339,20 +423,23 @@ Localization.Get("Greeting",
 
 The syntax `{N|singular|plural|...}` selects a form based on the value of parameter `N` using the language of the resolved translation, including fallback translations.
 
+Use the same key in both language files. Here is the English table (`en`).
+
 ```json
-"Items": "{0} {0|item|items}",
-"Minutes": "{0} {0|minute|minutes}",
-"ItemsRu": "{0} {0|предмет|предмета|предметов}"
+{ "translations": { "Items": "{0} {0|item|items}" } }
+```
+
+The Russian table (`ru`) adds forms for different quantities.
+
+```json
+{ "translations": { "Items": "{0} {0|предмет|предмета|предметов|предмета}" } }
 ```
 
 ```csharp
-Localization.Get("Items", 1);   // "1 item"
-Localization.Get("Items", 5);   // "5 items"
-
-// Russian plural rules (one / few / many):
-Localization.Get("ItemsRu", 1); // "1 предмет"
-Localization.Get("ItemsRu", 3); // "3 предмета"
-Localization.Get("ItemsRu", 5); // "5 предметов"
+// Results for en and ru respectively
+Localization.Get("Items", 1); // "1 item"  / "1 предмет"
+Localization.Get("Items", 3); // "3 items" / "3 предмета"
+Localization.Get("Items", 5); // "5 items" / "5 предметов"
 ```
 
 ### Plural rules and compatibility
@@ -482,10 +569,49 @@ The tab appears automatically in the window's tab bar, sorted by `order`. No reg
 
 Implement `ILocalizationSourceProvider` in the game, register it by ID in `LocalizationSourceRegistry` and pass the registry to `Localization.InitializeAsync(config, providers: registry)`. Each successful load supplies a `LocalizationSourceLease` with a release action. The built-in Resources provider works out of the box. The package has no required Addressables or AssetBundle dependency.
 
+### Migrate a project to local Addressables
+
+1. Save pending changes and open **Settings → Content delivery**. If needed, use **Install Addressables**, wait for compilation and choose **Create Addressables settings**. Installation alone leaves your content in place. Projects without Addressables can continue using Resources.
+2. Choose **Migrate to Addressables (Local)…**. Review paths, dependencies and warnings. The wizard covers the selected config's registered JSON, asset tables and language appearance profiles. It keeps the bootstrap config, custom providers, existing entries and scripts in place.
+3. Choose **Packing**. **By language** (default) packs each language's tables and font profile together. **By language and set** separates sets and gives font profiles their own groups. **Manual** lets you select an existing local group under each **Destination** or create a separate group. Existing groups retain their packing rules and may load unrelated assets together. Review the counts of new groups, reused groups and shared assets. Resolve any conflicts and refresh the preview.
+4. Choose **Apply local migration**. Files in Resources move to `Assets/SimplyLocalize/Local` with their GUIDs intact. Commit the config, moved files and metadata, and the Addressables changes. Build content for the selected platform and verify in a Player. Bundles ship with the game. Sheets network updates remain independently configurable.
+
+Packing preserves logical sets. Five text sets in eight languages produce 40 tables in eight groups by default. Repeat the preview for new Resources tables. The wizard can extend its own compatible groups. Switching modes does not repack existing Addressables entries.
+
+The wizard checks dependencies of registered tables and language profiles. Resources dependencies move with the sources. A physical asset used by multiple packing groups can go into Shared. Direct references in game prefabs, scenes or other bundles can still pull in fonts and assets independently. Check the built content for duplicates.
+
+Review the three groups of C# findings before moving files.
+
+- **Direct path references** show recognized calls with an exact path, such as `Resources.Load<TextAsset>("Cards/en/Title")`. The old path may stop working after the move.
+- **Possible path matches** show constructed paths and potential custom loaders. Expand **Matching assets** to check the language files matching a pattern such as `Cards/*/Title`. An asterisk represents an unknown part of the path.
+- **Unresolved Resources calls** depend on runtime values. Check where those values come from.
+
+Use **Open** to jump to the script line and **Locate** to highlight an asset. After a manual edit, save and choose **Refresh preview**. Migration leaves loader code unchanged. The review covers scripts in Assets for the editor and active player target. Check complex generators, other platforms and third-party packages separately. If compiler analysis is unavailable, the wizard warns you and checks literal strings only.
+
+### Split text entries and review code
+
+In **Settings → Content sets**, create a destination set, connect it to the same channels and choose startup or on-demand loading. Open **Split text entries…** on the source set. Create missing tables separately and migrate them if needed. Pick keys individually or filter and use **Select all matches**. Translations move across languages with their entry IDs.
+
+Review the affected files, scenes, prefabs and calls. For manual edits, open a line, save it and choose **Rescan**. For automatic edits, check each proposed replacement and confirm the move. Analysis covers direct literal calls in active target game assemblies. If the bundled compiler is unavailable, review manually. Check wrappers, dynamic keys, other targets, binary scenes and prefab overrides separately.
+
+`Localization.Get("victory")` continues to read the Main channel's default set. Copy a destination set ID from Settings. For on-demand content, retain the set while the screen needs it.
+
+```csharp
+var owner = await Localization.Runtime.AcquireSetAsync(Localization.Config.MainChannelId, battleId);
+try
+{
+    if (Localization.HasKeyInSet(battleId, "victory"))
+        title.text = Localization.GetFromSet(battleId, "victory");
+}
+finally { await owner.ReleaseAsync(); }
+```
+
+Check the backup size and free space before applying. Use **Settings → Content delivery → Restore last migration or split** to roll back. After an interruption choose **Recover interrupted migration…**. Conflicting edits, unknown file states or a damaged required copy stop recovery. **Show backup** opens the folder. Older backups without original checksums require manual recovery. Select **Already recovered manually…** only after verifying the project. Clearing Library removes checkpoints under `Library/SimplyLocalize/Migrations`. Keep a separate version-controlled backup.
+
 ### Chapter voice with Addressables
 
 1. In **Settings**, create an independent Voice channel with `en` and a Chapter 1 content set. In **Channels → Voice**, choose **When needed** for Chapter 1. Subtitles can stay in Main.
-2. In **Content sets → Chapter 1 → Connect a source**, select `en` and **Addressables**. On first use, click **Install Addressables** and let Unity finish compiling. Choose **Create Addressables table** or select an existing table. Store Addressables tables outside Resources.
+2. In **Content sets → Chapter 1 → Manage sources**, click **+ Connect** beside `en` and choose **Addressables**. On first use, click **Install Addressables** and let Unity finish compiling. Choose **Create Addressables table** or select an existing table. Store Addressables tables outside Resources.
 3. Open **Translations → Assets**, select Voice and Chapter 1 at the top of the window, then add the voice key, assign the AudioClip and save. Select this entry on the **Localized Audio Clip** component next to the AudioSource.
 4. Enable the object with **Localized Audio Clip**. It requests the chapter set and assigns the clip when ready. Other active bindings share the same set. Disabling the last consumer releases the set.
 

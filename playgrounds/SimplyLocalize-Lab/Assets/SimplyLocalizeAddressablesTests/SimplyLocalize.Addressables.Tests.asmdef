@@ -2,7 +2,12 @@
   "name": "SimplyLocalize.Addressables.Tests",
   "references": [
     "SimplyLocalize",
-    "SimplyLocalize.Addressables"
+    "SimplyLocalize.Editor",
+    "SimplyLocalize.Addressables",
+    "SimplyLocalize.Addressables.Editor",
+    "Unity.Addressables",
+    "Unity.Addressables.Editor",
+    "Unity.TextMeshPro"
   ],
   "includePlatforms": [
     "Editor"

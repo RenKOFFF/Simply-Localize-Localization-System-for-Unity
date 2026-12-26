@@ -48,6 +48,30 @@ namespace SimplyLocalize.Tests
         { view?.Dispose(); host.rootVisualElement.Clear(); view = new ProjectTranslationsView(config, setId: set, reader: reader); host.rootVisualElement.Add(view); }
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
 
+        [UnityTest] public IEnumerator EntryActionsStayVisibleWhileEditingAndInspectingSources()
+        {
+            host.position = new Rect(60, 70, 700, 400);
+            Open(); view.SelectEntry(entry);
+            var scroll = Field<ScrollView>("textDetails");
+            var save = Field<Button>("saveText");
+            var discard = Field<Button>("discardText");
+            Assert.That(discard.enabledSelf, Is.False);
+            var source = Field<Label>("translationOrigin_en").parent;
+            Assert.That(source.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Field<Foldout>("translationSource_en").value = true;
+            Assert.That(source.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Field<Foldout>("manageText").value = true;
+            Field<TextField>("translation_ru").value = "Привет";
+            for (int i = 0; i < 3; i++) yield return null;
+            Assert.That(scroll.Contains(save), Is.False);
+            Assert.That(save.enabledInHierarchy && discard.enabledInHierarchy, Is.True);
+            Assert.That(save.worldBound.yMin, Is.GreaterThanOrEqualTo(scroll.worldBound.yMax - 1));
+            Assert.That(save.worldBound.yMax, Is.LessThanOrEqualTo(host.rootVisualElement.worldBound.yMax));
+            using var submit = NavigationSubmitEvent.GetPooled(); submit.target = discard; discard.SendEvent(submit);
+            Assert.That(Field<TextField>("translation_ru").value, Is.Empty);
+            Assert.That(save.enabledSelf || discard.enabledSelf, Is.False);
+        }
+
         [UnityTest] public IEnumerator TabMovesBetweenLanguagesWithoutChangingText()
         {
             Open(); view.SelectEntry(entry);
@@ -160,6 +184,44 @@ namespace SimplyLocalize.Tests
             Assert.That(view.SaveChanges(), Is.True);
             Assert.That(File.ReadAllText(PathFor("en")), Does.Contain("Draft in Common"));
             Assert.That(File.ReadAllText(PathFor("ru").Replace("Common.json", "Story/Chapter03.json")), Does.Contain("Draft in chapter"));
+        }
+
+        [Test] public void DiscardCurrentKeepsOtherDraftsWhenSwitchingTables()
+        {
+            AddChapterTables(); Open();
+            var library = Field<TranslationLibraryView>("translationLibrary");
+            library.Pick(library.Library.Scopes.Single(s => s.Path == "Story/Chapter03"));
+            Field<TextField>("translation_ru").value = "Draft in chapter";
+            Search("Hello"); OpenFirstMatch();
+            var discard = Field<Button>("discardText");
+            Assert.That(discard.enabledSelf, Is.False);
+            Field<TextField>("translation_en").value = "Draft in Common";
+            Assert.That(Field<Button>("saveText").text, Is.EqualTo("Save all (2)"));
+            using var submit = NavigationSubmitEvent.GetPooled(); submit.target = discard; discard.SendEvent(submit);
+            Assert.That(Field<TextField>("translation_en").value, Is.EqualTo("Hello"));
+            Assert.That(discard.enabledSelf, Is.False);
+            Assert.That(Field<Button>("saveText").enabledSelf, Is.True);
+            Search("");
+            Assert.That(Field<TextField>("translation_ru").value, Is.EqualTo("Draft in chapter"));
+            Assert.That(view.SaveChanges(), Is.True);
+            Assert.That(File.ReadAllText(PathFor("en")), Does.Not.Contain("Draft in Common"));
+        }
+
+        [Test] public void FirstTextKeyMovesFromTheEmptyTablePromptToTheSidebar()
+        {
+            config.Sets[0].RemoveEntry(entry);
+            SaveConfig();
+            foreach (string code in new[] { "en", "ru" }) File.WriteAllText(PathFor(code), "{\"translations\":{}}");
+            Open();
+            var details = Field<ScrollView>("textDetails");
+            var firstKey = Field<TextField>("newTextKey");
+            Assert.That(details.Contains(firstKey), Is.True);
+            firstKey.value = "gate/open";
+            var add = Field<Button>("addTextKey");
+            using var submit = NavigationSubmitEvent.GetPooled(); submit.target = add; add.SendEvent(submit);
+            Assert.That(Field<TextField>("entryKey").value, Is.EqualTo("gate/open"));
+            Assert.That(Field<TextField>("newTextKey"), Is.SameAs(firstKey));
+            Assert.That(details.Contains(firstKey), Is.False);
         }
 
         [Test] public void CreatingKeyInSelectedTableKeepsBothLanguageFilesAfterReopening()

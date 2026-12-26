@@ -4,3 +4,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("SimplyLocalize.SpineIntegration.Editor")]
 [assembly: InternalsVisibleTo("SimplyLocalize.Tests.EditMode")]
 [assembly: InternalsVisibleTo("SimplyLocalize.Addressables.Editor")]
+[assembly: InternalsVisibleTo("SimplyLocalize.Addressables.Tests")]

@@ -23,6 +23,7 @@ namespace SimplyLocalize.Editor
                         throw new InvalidOperationException("The startup asset must be a LocalizationProjectConfig (Project Configuration): "
                             + LocalizationProjectAuthoring.ConfigAssetPath + ". Set up the project explicitly in Simply Localize; no automatic migration is performed.");
                     config.ValidateOrThrow();
+                    Data.ProjectTableIntegrity.Check(config);
                 }
             }
             catch (Exception error) { throw new BuildFailedException(error.Message); }

@@ -19,7 +19,7 @@ namespace SimplyLocalize.Editor.Windows
         private string language, error;
         private LocalizationProjectAssetEdit edit;
         private LocalizationAppearance original, draft;
-        private Button save;
+        private Button save, discard;
         private HelpBox message;
         private LocalizationDraftBaseline restoredBaseline;
         private ProjectViewDraft blockedDraft;
@@ -61,7 +61,8 @@ namespace SimplyLocalize.Editor.Windows
         {
             this.config = config != null ? config : throw new ArgumentNullException(nameof(config));
             this.language = language ?? config.MainChannel.DefaultLanguage; this.changed = changed; this.reader = reader;
-            name = "projectAppearance"; style.flexGrow = 1; style.paddingLeft = style.paddingRight = 16; style.paddingTop = 12;
+            name = "projectAppearance";
+            LocalizationEditorStyle.Page(this);
             RegisterCallback<AttachToPanelEvent>(_ => LocalizationProjectUndo.Changed += OnHistory);
             RegisterCallback<DetachFromPanelEvent>(_ => Dispose()); Reload();
         }
@@ -87,9 +88,11 @@ namespace SimplyLocalize.Editor.Windows
             if (definition?.Appearance != null)
                 try
                 {
-                    if (definition.Appearance.ProviderId == "resources")
+                    if (definition.Appearance.IsProjectTable)
                     {
-                        string path = new ResourcesEditorTextReader().ResolveSourceAssetPath(definition.Appearance);
+                        string path = definition.Appearance.ProviderId == "resources"
+                            ? new ResourcesEditorTextReader().ResolveSourceAssetPath(definition.Appearance)
+                            : LocalizationEditorReaders.ResolveWritableTable(definition.Appearance);
                         original = AssetDatabase.LoadAssetAtPath<LocalizationAppearance>(path);
                         edit = new LocalizationProjectAssetEdit(config); draft = edit.EditSource<LocalizationAppearance>(definition.Appearance);
                     }
@@ -100,26 +103,36 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void Build()
         {
-            Clear(); Add(LanguagePickerStyle.Heading("Language appearance"));
+            Clear();
+            var settings = new VisualElement { name = "appearanceSettings" };
+            Add(settings);
+            var heading = LocalizationEditorStyle.Header(LocalizationEditorStyle.Heading("Language appearance"));
+            settings.Add(heading);
             string FormatSelector(string code) => config.Languages.FirstOrDefault(l => l.Code == code)?.DisplayName + " (" + code + ")";
             var selector = new DropdownField("Language", config.Languages.Select(l => l.Code).ToList(), language, FormatSelector, FormatSelector) { name = "appearanceLanguage" };
-            selector.RegisterValueChangedCallback(e => { if (CanLeave()) SelectLanguage(e.newValue); else selector.SetValueWithoutNotify(language); }); Add(selector);
-            message = new HelpBox(error ?? "", HelpBoxMessageType.Error) { name = "appearanceMessage" }; message.style.display = error == null ? DisplayStyle.None : DisplayStyle.Flex; Add(message);
+            selector.RegisterValueChangedCallback(e => { if (CanLeave()) SelectLanguage(e.newValue); else selector.SetValueWithoutNotify(language); });
+            settings.Add(selector);
+            message = new HelpBox(error ?? "", HelpBoxMessageType.Error) { name = "appearanceMessage",
+                style = { marginTop = 8, display = error == null ? DisplayStyle.None : DisplayStyle.Flex } };
+            settings.Add(message);
             var definition = config.Languages.FirstOrDefault(l => l.Code == language); if (definition == null) return;
             var source = definition.Appearance;
-            Add(new Label(source == null ? "No appearance override. Components keep their own styling." : "Source: " + source.ProviderId + ":" + source.Address)
-                { name = "appearanceSource", style = { whiteSpace = WhiteSpace.Normal, marginTop = 8 } });
+            var sourceLabel = new Label(source == null ? "Using each component’s own style."
+                : source.ProviderId + "  ·  " + source.Address)
+                { name = "appearanceSource", enableRichText = false, style = { whiteSpace = WhiteSpace.Normal, marginTop = 5 } };
+            settings.Add(sourceLabel);
             if (source != null)
             {
                 var shared = config.Languages.Where(l => l.Appearance != null && l.Appearance.ProviderId == source.ProviderId
                     && string.Equals(l.Appearance.Address, source.Address, source.ProviderId == "resources" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).Select(l => l.Code).ToArray();
                 if (shared.Length > 1)
                 {
-                    Add(new HelpBox("Shared by " + string.Join(", ", shared) + ". Saving changes updates this appearance for all these languages.", HelpBoxMessageType.Info) { name = "sharedAppearance" });
+                    settings.Add(new HelpBox("Saving changes affects all languages using this appearance (" + string.Join(", ", shared) + ").", HelpBoxMessageType.Info)
+                        { name = "sharedAppearance", style = { marginTop = 8 } });
                     if (original != null)
                     {
                         string originalPath = AssetDatabase.GetAssetPath(original);
-                        Add(new Button(() => Run(() =>
+                        heading.Add(new Button(() => Run(() =>
                         {
                             var copySource = AssetDatabase.LoadAssetAtPath<LocalizationAppearance>(originalPath);
                             if (copySource == null) throw new InvalidOperationException("The original appearance no longer exists. Reload before making a copy.");
@@ -128,40 +141,58 @@ namespace SimplyLocalize.Editor.Windows
                     }
                 }
             }
-            if (source == null) Add(new Button(() => Run(() => LocalizationProjectAuthoring.CreateAppearance(config, language), "Create language appearance"))
-                { text = "Create appearance", name = "createAppearance" });
-            AddConnection(source);
-            if (source != null && source.ProviderId != "resources") Add(new HelpBox("Custom provider. Preview uses its Editor reader when available; saving requires its Editor integration.", HelpBoxMessageType.Info));
+            if (source == null)
+            {
+                var create = new Button(() => Run(() => LocalizationProjectAuthoring.CreateAppearance(config, language), "Create language appearance"))
+                    { text = "Create appearance", name = "createAppearance" };
+                LocalizationEditorStyle.Primary(create);
+                heading.Add(create);
+            }
+            settings.Add(Connection(source));
+            if (source != null && !source.IsProjectTable)
+                settings.Add(new HelpBox("Preview requires an Editor reader. Save changes through the custom provider's Editor integration.", HelpBoxMessageType.Info)
+                    { style = { marginTop = 8 } });
             if (draft == null) return;
 
-            var fonts = Section("Font", "overrideFont", draft.overrideFont, value => draft.overrideFont = value);
+            var overrides = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            Add(overrides);
+            var fonts = Section(overrides, "Font", "overrideFont", draft.overrideFont, value => draft.overrideFont = value);
             fonts.Add(Asset<TMP_FontAsset>("TMP font", "primaryFont", draft.primaryFont, value => draft.primaryFont = value));
             fonts.Add(Asset<TMP_FontAsset>("TMP fallback font", "fallbackFont", draft.fallbackFont, value => draft.fallbackFont = value));
             fonts.Add(Asset<Font>("Legacy font", "legacyFont", draft.legacyFont, value => draft.legacyFont = value));
-            var typography = Section("Typography", "overrideTypography", draft.overrideTypography, value => draft.overrideTypography = value);
+            var typography = Section(overrides, "Typography", "overrideTypography", draft.overrideTypography, value => draft.overrideTypography = value);
             var size = new Slider("Size multiplier", 0.5f, 2f) { name = "fontSizeMultiplier", value = draft.fontSizeMultiplier, showInputField = true };
             size.RegisterValueChangedCallback(e => Mutate(() => draft.fontSizeMultiplier = e.newValue)); typography.Add(size);
             typography.Add(Enum("Weight", "fontWeight", draft.fontWeight, value => draft.fontWeight = (FontWeight)value));
             var style = new EnumFlagsField("Style", draft.fontStyle) { name = "fontStyle" }; style.RegisterValueChangedCallback(e => Mutate(() => draft.fontStyle = (FontStyles)e.newValue)); typography.Add(style);
-            var spacing = Section("Spacing", "overrideSpacing", draft.overrideSpacing, value => draft.overrideSpacing = value);
+            var spacing = Section(overrides, "Spacing", "overrideSpacing", draft.overrideSpacing, value => draft.overrideSpacing = value);
             spacing.Add(Number("Line", "lineSpacingAdjustment", draft.lineSpacingAdjustment, value => draft.lineSpacingAdjustment = value));
             spacing.Add(Number("Character", "characterSpacingAdjustment", draft.characterSpacingAdjustment, value => draft.characterSpacingAdjustment = value));
             spacing.Add(Number("Word", "wordSpacingAdjustment", draft.wordSpacingAdjustment, value => draft.wordSpacingAdjustment = value));
-            var layout = Section("Layout", "overrideLayout", draft.overrideLayout, value => draft.overrideLayout = value);
+            var layout = Section(overrides, "Layout", "overrideLayout", draft.overrideLayout, value => draft.overrideLayout = value);
             layout.Add(Enum("Direction", "textDirection", draft.textDirection, value => draft.textDirection = (TextDirection)value));
             var alignment = Enum("Alignment", "alignmentOverride", draft.alignmentOverride, value => draft.alignmentOverride = (TextAlignmentOptions)value);
             alignment.SetEnabled(draft.overrideAlignment);
             var alignmentToggle = new Toggle("Override alignment") { name = "overrideAlignment", value = draft.overrideAlignment };
             alignmentToggle.RegisterValueChangedCallback(e => { Mutate(() => draft.overrideAlignment = e.newValue); alignment.SetEnabled(e.newValue); }); layout.Add(alignmentToggle); layout.Add(alignment);
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 12 } };
-            save = new Button(() => SaveChanges()) { text = "Save appearance", name = "saveAppearance" }; LanguagePickerStyle.Primary(save); actions.Add(save);
-            actions.Add(new Button(() => Reload(true)) { text = "Discard", name = "discardAppearance" }); Add(actions); UpdateSave();
+            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 10 } };
+            save = new Button(() => SaveChanges()) { text = "Save changes", name = "saveAppearance" };
+            LocalizationEditorStyle.Primary(save);
+            actions.Add(save);
+            discard = new Button(() => Reload(true)) { text = "Discard", name = "discardAppearance", style = { height = save.style.height } };
+            actions.Add(discard);
+            Add(actions);
+            UpdateSave();
         }
-        private void AddConnection(LocalizationSourceReference source)
+        private Foldout Connection(LocalizationSourceReference source)
         {
-            var connection = new Foldout { text = "Choose a different source", name = "appearanceConnection" };
-            var asset = new ObjectField("Resources appearance") { name = "appearanceAsset", objectType = typeof(LocalizationAppearance), allowSceneObjects = false, value = original }; connection.Add(asset);
-            connection.Add(new Button(() =>
+            var connection = new Foldout { text = source == null ? "Connect an existing appearance" : "Change source",
+                name = "appearanceConnection", value = false, style = { marginTop = 7, marginBottom = 3 } };
+            var resources = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, alignItems = Align.Center } };
+            var asset = new ObjectField("Resources asset") { name = "appearanceAsset", objectType = typeof(LocalizationAppearance),
+                allowSceneObjects = false, value = original, style = { flexGrow = 1, flexBasis = 320 } };
+            resources.Add(asset);
+            resources.Add(new Button(() =>
             {
                 var selected = asset.value as LocalizationAppearance;
                 if (selected == null) { ShowError("Choose an appearance asset."); return; }
@@ -171,8 +202,9 @@ namespace SimplyLocalize.Editor.Windows
                     new ResourcesEditorTextReader().ResolveSourceAssetPath(reference);
                     return Connect(reference);
                 }, "Connect language appearance");
-            }) { text = "Connect appearance", name = "connectAppearance" });
-            var custom = new Foldout { text = "Custom provider" };
+            }) { text = "Connect", name = "connectAppearance" });
+            connection.Add(resources);
+            var custom = new Foldout { text = "Custom provider", name = "appearanceCustomProvider", value = false };
             var provider = new TextField("Provider") { name = "appearanceProvider", value = source?.ProviderId != "resources" ? source?.ProviderId ?? "" : "" };
             var address = new TextField("Address") { name = "appearanceAddress", value = source?.ProviderId != "resources" ? source?.Address ?? "" : "" };
             custom.Add(provider); custom.Add(address);
@@ -180,9 +212,13 @@ namespace SimplyLocalize.Editor.Windows
             {
                 if (provider.value == "resources") throw new ArgumentException("Use the Resources appearance selector above.");
                 return Connect(new LocalizationSourceReference(provider.value, address.value, LocalizationSourceKind.Appearance));
-            }, "Connect custom appearance")) { text = "Connect source", name = "connectCustomAppearance" }); connection.Add(custom);
+            }, "Connect custom appearance")) { text = "Connect source", name = "connectCustomAppearance",
+                style = { alignSelf = Align.FlexStart } });
+            connection.Add(custom);
             if (source != null) connection.Add(new Button(() => Run(() => Connect(null), "Disconnect appearance"))
-                { text = "Disconnect", name = "disconnectAppearance", tooltip = "Keeps the asset and other languages' connections." }); Add(connection);
+                { text = "Disconnect", name = "disconnectAppearance", tooltip = "Keeps the asset and other languages' connections.",
+                    style = { alignSelf = Align.FlexStart } });
+            return connection;
         }
         private LocalizationProjectChange Connect(LocalizationSourceReference source)
         { using var metadata = new LocalizationProjectEdit(config); metadata.Draft.Languages.Single(l => l.Code == language).Appearance = source; return metadata.Commit(); }
@@ -203,12 +239,22 @@ namespace SimplyLocalize.Editor.Windows
             }
             catch (Exception failure) { ShowError(failure.Message); return false; }
         }
-        private VisualElement Section(string title, string name, bool enabled, Action<bool> set)
+        private VisualElement Section(VisualElement parent, string title, string name, bool enabled, Action<bool> set)
         {
-            var card = new VisualElement(); LanguagePickerStyle.Card(card);
-            var toggle = new Toggle("Override " + title.ToLowerInvariant()) { name = name, value = enabled }; toggle.SetEnabled(edit != null); card.Add(toggle);
+            var card = new VisualElement();
+            LocalizationEditorStyle.CompactCard(card);
+            card.style.flexBasis = Length.Percent(48);
+            card.style.minWidth = 300;
+            card.style.flexGrow = 1;
+            if (parent.childCount % 2 == 0) card.style.marginRight = 8;
+            var toggle = new Toggle { text = "Override " + title.ToLowerInvariant(), name = name, value = enabled,
+                style = { unityFontStyleAndWeight = FontStyle.Bold, marginBottom = 4 } };
+            toggle.SetEnabled(edit != null); card.Add(toggle);
             var fields = new VisualElement(); fields.SetEnabled(enabled && edit != null);
-            toggle.RegisterValueChangedCallback(e => { Mutate(() => set(e.newValue)); fields.SetEnabled(e.newValue && edit != null); }); card.Add(fields); Add(card); return fields;
+            toggle.RegisterValueChangedCallback(e => { Mutate(() => set(e.newValue)); fields.SetEnabled(e.newValue && edit != null); });
+            card.Add(fields);
+            parent.Add(card);
+            return fields;
         }
         private ObjectField Asset<T>(string label, string name, T value, Action<T> set) where T : Object
         { var field = new ObjectField(label) { name = name, objectType = typeof(T), allowSceneObjects = false, value = value }; field.RegisterValueChangedCallback(e => Mutate(() => set(e.newValue as T))); return field; }
@@ -217,10 +263,15 @@ namespace SimplyLocalize.Editor.Windows
         private EnumField Enum(string label, string name, Enum value, Action<Enum> set)
         { var field = new EnumField(label, value) { name = name }; field.RegisterValueChangedCallback(e => Mutate(() => set(e.newValue))); return field; }
         private void Mutate(Action action) { if (edit == null) return; action(); UpdateSave(); DraftChanged?.Invoke(); }
-        private void UpdateSave() => save?.SetEnabled(HasPendingChanges);
+        private void UpdateSave()
+        {
+            bool dirty = HasPendingChanges;
+            save?.SetEnabled(dirty);
+            discard?.SetEnabled(dirty);
+        }
         private void ShowError(string value) { error = value; if (message != null) { message.text = value ?? ""; message.style.display = value == null ? DisplayStyle.None : DisplayStyle.Flex; } }
         private void OnHistory() { if (HasPendingChanges) ShowError("History changed. Save may conflict; keep your draft or discard and reload."); else Reload(); }
-        private void CloseEdit() { edit?.Dispose(); edit = null; original = null; draft = null; save = null; restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null; }
+        private void CloseEdit() { edit?.Dispose(); edit = null; original = null; draft = null; save = discard = null; restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null; }
         public void Dispose() { LocalizationProjectUndo.Changed -= OnHistory; CloseEdit(); }
     }
 }

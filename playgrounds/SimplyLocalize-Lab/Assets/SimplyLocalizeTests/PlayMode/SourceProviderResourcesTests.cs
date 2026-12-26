@@ -78,6 +78,23 @@ namespace SimplyLocalize.Tests
             Assert.That(Resources.FindObjectsOfTypeAll<AudioClip>().Any(c => c.GetInstanceID() == id), Is.False);
         }
 
+        [UnityTest] public IEnumerator ReleasingBorrowedDataDoesNotWaitForAnExternalAudioLoad()
+        {
+            string address = LocalizationResourceFixtures.VoiceTable("en");
+            var registry = new LocalizationSourceRegistry();
+            var borrowed = new LocalizationRuntimeOptions { Ownership = LocalizationResourceOwnership.Borrowed, PrepareAudio = false };
+            yield return Load(registry, Request(address, options: borrowed), _ => { });
+            var clip = (AudioClip)leases[0].Data.Assets[LocalizationResourceFixtures.PrimaryKey];
+            if (clip.loadState == AudioDataLoadState.Unloaded) Assert.IsTrue(clip.LoadAudioData());
+            var release = leases[0].ReleaseAsync();
+            Assert.IsTrue(release.IsCompletedSuccessfully);
+            Assert.IsTrue(clip != null);
+
+            // A subsequent owner can finish preparing the clip and unload this exclusive fixture.
+            yield return Load(registry, Request(address), _ => { });
+            Assert.That(clip.loadState, Is.EqualTo(AudioDataLoadState.Loaded));
+        }
+
         [UnityTest] public IEnumerator CancelledNativeLoadDrainsWithoutDamagingAnotherOwner()
         {
             var registry = new LocalizationSourceRegistry();

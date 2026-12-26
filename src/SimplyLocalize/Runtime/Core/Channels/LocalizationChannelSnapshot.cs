@@ -10,9 +10,17 @@ namespace SimplyLocalize
     public readonly struct LocalizationTextValue
     {
         public string Text { get; }
+        /// <summary>Community pack responsible for this value, or null for a project translation.</summary>
+        public string LanguagePackId { get; }
         public string Language { get; }
         public string RequestedLanguage { get; }
-        internal LocalizationTextValue(string text, string language, string requested) { Text = text; Language = language; RequestedLanguage = requested; }
+#if UNITY_EDITOR
+        internal LocalizationSourceReference WorksheetSource { get; }
+        internal LocalizationTextValue(string text, string language, string requested, LocalizationSourceReference worksheetSource)
+            : this(text, language, requested) { WorksheetSource = worksheetSource; }
+#endif
+        internal LocalizationTextValue(string text, string language, string requested, string languagePackId = null) : this()
+        { Text = text; Language = language; RequestedLanguage = requested; LanguagePackId = languagePackId; }
     }
     public readonly struct LocalizationAssetValue
     {
@@ -28,15 +36,25 @@ namespace SimplyLocalize
 
     internal sealed class LocalizationPreparedSet
     {
-        internal readonly Dictionary<string, LocalizationTextValue> Text = new(StringComparer.Ordinal);
+        // Only PrepareSet writes text, before publishing. Retained snapshots can share it.
+        internal readonly Dictionary<string, LocalizationTextValue> Text;
         internal readonly Dictionary<string, List<LocalizationAssetValue>> Assets = new(StringComparer.Ordinal);
         internal readonly List<LocalizationSourceLease> Sources = new();
+#if UNITY_EDITOR
+        // Pair the existing request list with the leases in declaration order. No per-key trace.
+        internal IReadOnlyList<LocalizationSourceRequest> Requests;
+#endif
+        internal LocalizationPreparedSet() : this(new Dictionary<string, LocalizationTextValue>(StringComparer.Ordinal)) { }
+        private LocalizationPreparedSet(Dictionary<string, LocalizationTextValue> text) => Text = text;
+
         internal LocalizationPreparedSet Retain()
         {
-            var copy = new LocalizationPreparedSet();
+            var copy = new LocalizationPreparedSet(Text);
+#if UNITY_EDITOR
+            copy.Requests = Requests;
+#endif
             var owners = new Dictionary<LocalizationSourceLease, LocalizationSourceLease>();
             foreach (var source in Sources) { var retained = source.Retain(); copy.Sources.Add(retained); owners.Add(source, retained); }
-            foreach (var pair in Text) copy.Text.Add(pair.Key, pair.Value);
             foreach (var pair in Assets) copy.Assets.Add(pair.Key, pair.Value.Select(value =>
                 new LocalizationAssetValue(value.Asset, value.Language, value.RequestedLanguage, owners[value.Owner])).ToList());
             return copy;

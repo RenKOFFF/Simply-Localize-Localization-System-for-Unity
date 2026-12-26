@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
 using SimplyLocalize.TextProcessing;
 
 namespace SimplyLocalize
@@ -35,6 +37,19 @@ namespace SimplyLocalize
         }
 
         public void OnAfterDeserialize() { }
+
+        internal Dictionary<string, LocalizationSourceReference> ResolveSources(LocalizationChannelDefinition channel, LocalizationContentSet set)
+        {
+            var result = new Dictionary<string, LocalizationSourceReference>(StringComparer.Ordinal);
+            foreach (var column in Columns)
+            {
+                if (!channel.Languages.Contains(column.Language)) continue;
+                var source = set.Sources.FirstOrDefault(s => s.Language == column.Language)?.Sources.FirstOrDefault(
+                    s => s.Kind == LocalizationSourceKind.TextTable && s.IsProjectTable && s.Address == column.Address);
+                if (source != null) result.Add(column.Language, source.Copy());
+            }
+            return result;
+        }
 
         internal static string CsvUrl(string url) => WorksheetAddress.Parse(url).DownloadUrl;
     }
@@ -123,9 +138,9 @@ namespace SimplyLocalize
         }
     }
 
-    internal sealed class PlayerSheetSchema
+    internal sealed partial class PlayerSheetSchema
     {
-        private readonly Dictionary<string, (string key, Dictionary<string, string> originals)> entries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string key, Dictionary<string, string> originals, string[] signatures)> entries = new(StringComparer.Ordinal);
         private readonly string[] languages;
         internal PlayerSheetSchema(IEnumerable<string> languages) => this.languages = languages.ToArray();
 
@@ -133,13 +148,20 @@ namespace SimplyLocalize
 
         internal void Add(string id, string key, string language, string value)
         {
-            if (!entries.TryGetValue(id, out var entry)) entries.Add(id, entry = (key, new(StringComparer.Ordinal)));
+            if (!entries.TryGetValue(id, out var entry)) entries.Add(id, entry = (key, new(StringComparer.Ordinal), null));
             entry.originals[language] = value;
         }
 
-        internal Dictionary<string, Dictionary<string, string>> Read(string csv, int maxRows, out int matched, bool checkParameters = true)
+        private static string Original(Dictionary<string, string> originals, string language) =>
+            originals.TryGetValue(language, out var value) && !string.IsNullOrEmpty(value) ? value :
+                originals.Values.FirstOrDefault(v => !string.IsNullOrEmpty(v));
+
+        internal Dictionary<string, Dictionary<string, string>> Read(string csv, int maxRows, out int matched,
+            bool checkParameters = true, CancellationToken token = default)
         {
-            var rows = CsvCodec.ParseCsvLines(csv, maxRows: maxRows == int.MaxValue ? maxRows : maxRows + 1, maxColumns: 256);
+            token.ThrowIfCancellationRequested();
+            var rows = CsvCodec.ParseCsvLines(csv, _ => token.ThrowIfCancellationRequested(),
+                maxRows: maxRows == int.MaxValue ? maxRows : maxRows + 1, maxColumns: 256);
             if (rows.Count < 2) throw new FormatException("Expected a CSV header and at least one translation.");
             var header = rows[0];
             int Column(string name)
@@ -149,47 +171,67 @@ namespace SimplyLocalize
                 return index;
             }
             int idColumn = Column("EntryId"), keyColumn = Column("Key");
-            var columns = languages.ToDictionary(l => l, Column, StringComparer.Ordinal);
+            var columns = languages.Select(Column).ToArray();
             var result = languages.ToDictionary(l => l, l => new Dictionary<string, string>(StringComparer.Ordinal));
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var keys = new HashSet<string>(StringComparer.Ordinal);
             matched = 0;
             foreach (var row in rows.Skip(1))
             {
+                token.ThrowIfCancellationRequested();
                 string Cell(int i) => i < row.Count ? row[i] : "";
                 string id = Cell(idColumn), key = Cell(keyColumn);
-                if (!row.Any(v => v.Length != 0)) continue;
+                if (id.Length == 0 && !row.Exists(v => v.Length != 0)) continue;
                 if (row.Count > header.Count || !Guid.TryParseExact(id, "N", out _) || string.IsNullOrWhiteSpace(key)
                     || !ids.Add(id) || !keys.Add(key)) throw new FormatException("Invalid or duplicate worksheet row: " + key);
                 if (!entries.TryGetValue(id, out var entry)) continue;
                 matched++;
-                foreach (var pair in columns)
+                for (int i = 0; i < columns.Length; i++)
                 {
-                    string value = Cell(pair.Value);
+                    string value = Cell(columns[i]);
                     if (value.Length == 0) continue;
-                    entry.originals.TryGetValue(pair.Key, out var original);
-                    original = string.IsNullOrEmpty(original) ? entry.originals.Values.FirstOrDefault(v => !string.IsNullOrEmpty(v)) : original;
-                    if (checkParameters && original != value && !Parameters(original).SetEquals(Parameters(value)))
-                        throw new FormatException("Translation parameters differ: " + entry.key + " (" + pair.Key + ").");
-                    result[pair.Key].Add(entry.key, value);
+                    if (checkParameters)
+                    {
+                        bool valid;
+                        if (entry.signatures != null)
+                            valid = Signature(value) == (entry.signatures.Length == 0 ? "" : entry.signatures.Length == 1 ? entry.signatures[0] : entry.signatures[i]);
+                        else
+                        {
+                            var original = Original(entry.originals, languages[i]);
+                            valid = original == value || (original == null || !original.Contains("{")) && !value.Contains("{")
+                                || Parameters(original).SetEquals(Parameters(value));
+                        }
+                        if (!valid) throw new FormatException("Translation parameters differ: " + entry.key + " (" + languages[i] + ").");
+                    }
+                    result[languages[i]].Add(entry.key, value);
                 }
             }
             if (matched == 0) throw new FormatException("No EntryId matches this table in the build.");
             return result;
         }
 
-        internal string Fingerprint()
+        internal string Fingerprint(CancellationToken token = default)
         {
-            var data = new StringBuilder();
-            void AddPart(string part) => data.Append(part?.Length ?? -1).Append(':').Append(part);
-            foreach (var language in languages.OrderBy(l => l, StringComparer.Ordinal)) AddPart(language);
-            foreach (var entry in entries.OrderBy(p => p.Key, StringComparer.Ordinal))
+            if (IsIndexed) return indexedFingerprint;
+            // Stream the original length-prefixed UTF-8 format without concatenating all languages.
+            using var hash = SHA256.Create();
+            using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write))
+            using (var writer = new StreamWriter(stream, PlayerSheetDownload.Utf8, 8192))
             {
-                AddPart(entry.Key); AddPart(entry.Value.key);
-                foreach (var lang in entry.Value.originals.OrderBy(p => p.Key, StringComparer.Ordinal))
-                { AddPart(lang.Key); AddPart(lang.Value); }
+                void AddPart(string part) { writer.Write(part?.Length ?? -1); writer.Write(':'); writer.Write(part); }
+                foreach (var language in languages.OrderBy(l => l, StringComparer.Ordinal)) AddPart(language);
+                foreach (var entry in entries.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    token.ThrowIfCancellationRequested();
+                    AddPart(entry.Key); AddPart(entry.Value.key);
+                    var originals = entry.Value.originals;
+                    if (originals.Count == 1)
+                        foreach (var lang in originals) { AddPart(lang.Key); AddPart(lang.Value); }
+                    else
+                        foreach (var lang in originals.OrderBy(p => p.Key, StringComparer.Ordinal)) { AddPart(lang.Key); AddPart(lang.Value); }
+                }
             }
-            return PlayerSheetDownload.Hash(data.ToString());
+            return BitConverter.ToString(hash.Hash).Replace("-", "");
         }
 
         private static HashSet<string> Parameters(string value)

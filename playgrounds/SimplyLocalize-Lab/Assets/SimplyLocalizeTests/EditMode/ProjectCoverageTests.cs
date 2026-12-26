@@ -103,7 +103,9 @@ namespace SimplyLocalize.Tests
             using var view = new ProjectCoverageView(config, textReader: reader, assetReader: reader);
             Assert.That(view.Report.IsComplete, Is.True); reader.FailText = true; view.Reload();
             Assert.That(view.Q<HelpBox>("coverageStatus").messageType, Is.EqualTo(HelpBoxMessageType.Error)); Assert.That(view.Report.TextCoverage, Is.Empty);
+            Assert.That(view.Q<HelpBox>("coverageStatus").style.display.value, Is.EqualTo(DisplayStyle.Flex));
             reader.FailText = false; reader.Text["en"]["hello"] = "Hello"; view.Reload();
+            Assert.That(view.Q<HelpBox>("coverageStatus").style.display.value, Is.EqualTo(DisplayStyle.None));
             Assert.That(view.Report.TextCoverage.Single(r => r.LanguageCode == "ru").AvailableCount, Is.EqualTo(1)); Assert.That(UnityEditor.EditorJsonUtility.ToJson(config), Is.EqualTo(before));
         }
         private sealed class Reader : ILocalizationEditorTextReader, ILocalizationEditorAssetReader

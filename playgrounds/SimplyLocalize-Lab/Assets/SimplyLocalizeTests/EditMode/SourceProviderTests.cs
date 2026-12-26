@@ -21,6 +21,66 @@ namespace SimplyLocalize.Tests
             Assert.That(task.IsCompleted, Is.True, "Provider operation timed out.");
         }
 
+        [Test] public void RejectedOwnedRootDoesNotPoisonTheNextRequestAtThatAddress()
+        {
+            string address = "Rejected/" + Guid.NewGuid().ToString("N");
+            var unsupported = new GameObject("Unsupported localization root");
+            var rejected = new LocalizationResourceLease(true, 1, "Rejected", "en");
+            var retry = new LocalizationResourceLease(true, 2, "Retry", "en");
+            try
+            {
+                rejected.BeginRequest(address, "en");
+                Assert.Throws<NotSupportedException>(() => rejected.TrackLoaded(address, "en", unsupported));
+                rejected.EndRequest(address);
+                rejected.ReleaseAsync().GetAwaiter().GetResult();
+
+                // BeginRequest pins a cached root before the new Resources request starts.
+                Assert.DoesNotThrow(() => retry.BeginRequest(address, "en"));
+                Assert.That(LocalizationResourceDiagnostics.Capture().Resources.Any(r => r.InstanceId == unsupported.GetInstanceID()), Is.False);
+            }
+            finally
+            {
+                rejected.EndRequest(address);
+                retry.EndRequest(address);
+                rejected.ReleaseAsync().GetAwaiter().GetResult();
+                retry.ReleaseAsync().GetAwaiter().GetResult();
+                UnityEngine.Object.DestroyImmediate(unsupported);
+            }
+        }
+
+        [Test] public void RejectedOwnerStillProtectsAnotherRequestForTheSameRoot()
+        {
+            string address = "Concurrent/" + Guid.NewGuid().ToString("N");
+            var root = new GameObject("Borrowed localization root");
+            var rejected = new LocalizationResourceLease(true, 1, "Rejected", "en");
+            var borrowed = new LocalizationResourceLease(false, 2, "Borrowed", "ru");
+            try
+            {
+                rejected.BeginRequest(address, "en");
+                borrowed.BeginRequest(address, "ru");
+                Assert.Throws<NotSupportedException>(() => rejected.TrackLoaded(address, "en", root));
+                rejected.EndRequest(address);
+                rejected.ReleaseAsync().GetAwaiter().GetResult();
+
+                var resource = LocalizationResourceDiagnostics.Capture().Resources.Single(r => r.InstanceId == root.GetInstanceID());
+                Assert.That(resource.ReferenceCount, Is.EqualTo(1));
+                Assert.That(resource.Owners.Single().SourceLanguage, Is.EqualTo("ru"));
+                borrowed.TrackLoaded(address, "ru", root);
+                borrowed.EndRequest(address);
+                borrowed.ReleaseAsync().GetAwaiter().GetResult();
+                Assert.That(LocalizationResourceDiagnostics.Capture().Resources.Any(r => r.InstanceId == root.GetInstanceID()), Is.False);
+                Assert.That(root != null, Is.True);
+            }
+            finally
+            {
+                rejected.EndRequest(address);
+                borrowed.EndRequest(address);
+                rejected.ReleaseAsync().GetAwaiter().GetResult();
+                borrowed.ReleaseAsync().GetAwaiter().GetResult();
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
         [Test] public void RetainedOwnersShareDataAndOnlyLastReleaseCleansUp()
         {
             int releases = 0;

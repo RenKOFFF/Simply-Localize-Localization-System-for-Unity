@@ -30,6 +30,13 @@ namespace SimplyLocalize.Tests
             var text = go.AddComponent<Text>(); text.text = "Original"; text.fontSize = 20;
             var localized = go.AddComponent<LocalizedText>(); localized.Key = "label"; return localized;
         }
+        private static LocalizedEvent Listen(GameObject go, LocalizationRuntime runtime, UnityAction handler, string channel = null)
+        {
+            var localized = go.AddComponent<LocalizedEvent>(); localized.Bind(runtime, channel);
+            var fallback = new UnityEvent(); fallback.AddListener(handler);
+            typeof(LocalizedEvent).GetField("_fallbackEvent", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(localized, fallback);
+            return localized;
+        }
         [UnityTearDown] public IEnumerator Cleanup()
         {
             foreach (var value in objects) if (value is GameObject go) go.SetActive(false);
@@ -68,6 +75,57 @@ namespace SimplyLocalize.Tests
             Assert.That(source.Loads, Is.EqualTo(4));
         }
 
+        [Test] public void RebindingToTheSameDemandSetDuringPublicationAppliesTheNewBinding()
+        {
+            var source = new ComponentSourceFixture();
+            var config = Track(source.CreateConfig("en"));
+            var set = config.Sets[0];
+            config.MainChannel.SetStartup(set.Id, false);
+            var runtime = Runtime(source, config);
+            var label = Label();
+            label.Bind(runtime);
+            void Rebind(LocalizationRuntime sender, IReadOnlyList<string> channels)
+            {
+                sender.Changed -= Rebind;
+                label.Entry = new LocalizationEntryReference(config.MainChannelId, set.Entries[0].Id);
+            }
+            runtime.Changed += Rebind;
+            label.gameObject.SetActive(true);
+            Assert.That(label.Entry.IsSet, Is.True);
+            Assert.That(label.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            Assert.That(source.Loads, Is.EqualTo(2));
+            label.gameObject.SetActive(false);
+            Assert.That(source.Releases, Is.EqualTo(source.Loads));
+        }
+
+        [UnityTest] public IEnumerator FailedBindingRecoversWhenAnotherConsumerLoadsItsSet()
+        {
+            var source = new ComponentSourceFixture { FailAssets = true };
+            var config = Track(source.CreateConfig("en"));
+            config.MainChannel.SetStartup(config.Sets[0].Id, false);
+            var runtime = Runtime(source, config);
+            var first = Label(); first.Bind(runtime);
+            Exception failure = null;
+            void Record(Exception error) => failure = error;
+            Localization.OnError += Record;
+            try { first.gameObject.SetActive(true); }
+            finally { Localization.OnError -= Record; }
+            Assert.That(failure, Is.TypeOf<InvalidOperationException>());
+            Assert.That(first.GetComponent<Text>().text, Is.EqualTo("Original"));
+            Assert.That(source.Loads, Is.EqualTo(2), "A failed load must not retry itself");
+
+            source.FailAssets = false;
+            var second = Label(); second.Bind(runtime); second.gameObject.SetActive(true);
+            float deadline = Time.realtimeSinceStartup + 5;
+            while (first.GetComponent<Text>().text != source.Text && Time.realtimeSinceStartup < deadline) yield return null;
+            Assert.That(first.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            Assert.That(source.Loads, Is.EqualTo(4), "The recovered binding shares the second consumer's load");
+            second.gameObject.SetActive(false);
+            Assert.That(runtime.GetChannel().ActiveSetIds, Does.Contain(config.Sets[0].Id));
+            first.gameObject.SetActive(false);
+            Assert.That(runtime.GetChannel().ActiveSetIds, Is.Empty);
+        }
+
         [UnityTest] public IEnumerator DisabledBindingReleasesALateProviderResult()
         {
             var gate = new TaskCompletionSource<bool>();
@@ -90,6 +148,125 @@ namespace SimplyLocalize.Tests
             Completed(label.ReleaseCompletion);
             Assert.That(label.GetComponent<Text>().text, Is.EqualTo("Original"));
             Assert.That(runtime.GetChannel(config.MainChannelId).ActiveSetIds, Is.Empty);
+            Assert.That(source.Releases, Is.EqualTo(source.Loads));
+        }
+
+        [UnityTest] public IEnumerator PendingSetKeepsAuthoredTextAndAppliesLatestArgumentsToBothBindingRoutes()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            var source = new ComponentSourceFixture { LoadGate = gate.Task, Text = "Score {0}" };
+            var config = Track(source.CreateConfig("en", "ru"));
+            var set = config.Sets[0];
+            config.MainChannel.SetStartup(set.Id, false);
+            set.SetSources("ru");
+            config.MainChannel.SetFallback("ru", "en");
+            var runtime = Runtime(source, config, "ru");
+            var go = Track(new GameObject("Score", typeof(RectTransform))); go.SetActive(false);
+            var displayed = go.AddComponent<Text>(); displayed.text = "Loading";
+            var formatted = go.AddComponent<FormattableLocalizedText>();
+            formatted.Key = "label"; formatted.Bind(runtime);
+            var referenced = Label();
+            referenced.Entry = new LocalizationEntryReference(config.MainChannelId, set.Entries[0].Id);
+            referenced.Key = "stale-key"; referenced.Bind(runtime);
+            try
+            {
+                go.SetActive(true); referenced.gameObject.SetActive(true);
+                Assert.That(source.Loads, Is.EqualTo(1));
+                Assert.That(displayed.text, Is.EqualTo("Loading"));
+                formatted.SetArg(0, 7); referenced.Refresh();
+                Assert.That(displayed.text, Is.EqualTo("Loading"));
+                Assert.That(referenced.GetComponent<Text>().text, Is.EqualTo("Original"));
+            }
+            finally { gate.SetResult(true); }
+            float deadline = Time.realtimeSinceStartup + 5;
+            while ((displayed.text != "Score 7" || referenced.GetComponent<Text>().text != "Score {0}") &&
+                Time.realtimeSinceStartup < deadline) yield return null;
+            Assert.That(displayed.text, Is.EqualTo("Score 7"));
+            Assert.That(referenced.GetComponent<Text>().text, Is.EqualTo("Score {0}"));
+            Assert.That(source.Loads, Is.EqualTo(2), "One text and one asset source shared by both owners");
+            go.SetActive(false); referenced.gameObject.SetActive(false);
+            Assert.That(runtime.GetChannel().ActiveSetIds, Is.Empty);
+            Assert.That(source.Releases, Is.EqualTo(source.Loads));
+        }
+
+        [Test] public void DemandRegistrationOnlyRefreshesItsConsumersAndUnscopedCustomObservers()
+        {
+            var source = new ComponentSourceFixture();
+            var config = Track(source.CreateConfig("en", "ru"));
+            var chapter = config.AddSet("Chapter");
+            config.MainChannel.IncludeSet(chapter.Id);
+            var reference = new LocalizationEntryReference(config.MainChannelId, chapter.AddEntry("label").Id);
+            chapter.SetSources("en", new LocalizationSourceReference("fixture", "chapter", LocalizationSourceKind.TextTable));
+            var runtime = Runtime(source, config);
+            var go = Track(new GameObject("Startup", typeof(RectTransform))); go.SetActive(false);
+            go.AddComponent<Text>();
+            var startup = go.AddComponent<CountingLocalizedText>(); startup.Key = "label"; startup.Bind(runtime);
+            var profile = go.AddComponent<LocalizedProfileOverride>(); profile.Bind(runtime);
+            var observer = go.AddComponent<CustomChannelObserver>(); observer.Bind(runtime);
+            int events = 0;
+            var localizedEvent = Listen(go, runtime, () => events++);
+            go.SetActive(true);
+            int initial = startup.Refreshes, observed = observer.Refreshes;
+            Assert.That(events, Is.EqualTo(1));
+
+            var page = Track(new GameObject("Page", typeof(RectTransform))); page.SetActive(false);
+            page.AddComponent<Text>();
+            var chapterLabel = page.AddComponent<CountingLocalizedText>(); chapterLabel.Entry = reference; chapterLabel.Bind(runtime);
+            page.SetActive(true);
+            Assert.That(chapterLabel.Refreshes, Is.EqualTo(1));
+            Assert.That(page.GetComponent<Text>().text, Is.EqualTo(source.Text));
+            page.SetActive(false);
+            Assert.That(startup.Refreshes, Is.EqualTo(initial));
+            Assert.That(observer.Refreshes, Is.EqualTo(observed + 2));
+            Assert.That(events, Is.EqualTo(1));
+            source.Text = "Updated";
+            Completed(runtime.ReloadAsync());
+            Assert.That(startup.Refreshes, Is.EqualTo(initial + 1));
+            Assert.That(go.GetComponent<Text>().text, Is.EqualTo("Updated"));
+            Completed(runtime.ReplaceProvidersAsync(source.Registry()));
+            Assert.That(startup.Refreshes, Is.EqualTo(initial + 2));
+            Assert.That(events, Is.EqualTo(1));
+            Completed(runtime.SwitchLanguageAsync("ru"));
+            Assert.That(events, Is.EqualTo(2));
+            localizedEvent.Refresh();
+            Assert.That(events, Is.EqualTo(3), "Manual refresh is still explicit");
+        }
+
+        [Test] public void FirstAndLastSetUpdateSharedAppearancesWithoutRefreshingForIntermediateSets()
+        {
+            var source = new ComponentSourceFixture();
+            var appearance = Track(ScriptableObject.CreateInstance<LocalizationAppearance>());
+            appearance.overrideTypography = true; appearance.fontSizeMultiplier = 1.5f;
+            source.Appearances.Add("en", appearance);
+            var config = Track(source.CreateConfig("en"));
+            config.MainChannel.SetStartup(config.Sets[0].Id, false);
+            var chapter = config.AddSet("Chapter");
+            chapter.AddEntry("label");
+            chapter.SetSources("en", new LocalizationSourceReference("fixture", "chapter", LocalizationSourceKind.TextTable));
+            config.MainChannel.IncludeSet(chapter.Id);
+            var runtime = Runtime(source, config);
+            var go = Track(new GameObject("Unassigned", typeof(RectTransform))); go.SetActive(false);
+            var text = go.AddComponent<Text>(); text.text = "Original"; text.fontSize = 20;
+            var label = go.AddComponent<CountingLocalizedText>(); label.Bind(runtime);
+            go.SetActive(true);
+            var other = Track(new GameObject("Standalone", typeof(RectTransform))); other.SetActive(false);
+            var styled = other.AddComponent<Text>(); styled.fontSize = 20;
+            var profile = other.AddComponent<CountingProfileOverride>(); profile.Bind(runtime);
+            other.SetActive(true);
+            Assert.That(text.fontSize, Is.EqualTo(20));
+            Assert.That(styled.fontSize, Is.EqualTo(20));
+
+            var first = runtime.AcquireSetAsync(config.MainChannelId, config.Sets[0].Id); Completed(first);
+            Assert.That(text.fontSize, Is.EqualTo(30));
+            Assert.That(styled.fontSize, Is.EqualTo(30));
+            int labels = label.Refreshes, profiles = profile.Refreshes;
+            var second = runtime.AcquireSetAsync(config.MainChannelId, chapter.Id); Completed(second);
+            Completed(first.Result.ReleaseAsync());
+            Assert.That(label.Refreshes, Is.EqualTo(labels));
+            Assert.That(profile.Refreshes, Is.EqualTo(profiles));
+            Completed(second.Result.ReleaseAsync());
+            Assert.That(text.fontSize, Is.EqualTo(20));
+            Assert.That(styled.fontSize, Is.EqualTo(20));
             Assert.That(source.Releases, Is.EqualTo(source.Loads));
         }
 
@@ -270,6 +447,27 @@ namespace SimplyLocalize.Tests
             Assert.That(audio.clip, Is.SameAs(clip));
             localized.enabled = false; Assert.That(audio.clip, Is.SameAs(original)); Assert.That(audio.isPlaying, Is.False);
         }
+        [Test] public void FollowMainEventFiresOnlyWhenTheResolvedLanguageChanges()
+        {
+            var source = new ComponentSourceFixture();
+            var config = Track(source.CreateConfig("en", "ru", "fr"));
+            var subtitles = config.AddChannel("Subtitles", new[] { "en", "fr" });
+            subtitles.Mode = LocalizationChannelMode.FollowMain;
+            var runtime = Runtime(source, config);
+            var go = Track(new GameObject("Subtitles")); go.SetActive(false);
+            int calls = 0;
+            Listen(go, runtime, () => calls++, subtitles.Id);
+            go.SetActive(true);
+            Assert.That(calls, Is.EqualTo(1));
+            Completed(runtime.SwitchLanguageAsync("ru"));
+            Assert.That(runtime.GetChannel(subtitles.Id).ResolvedLanguage, Is.EqualTo("en"));
+            Assert.That(calls, Is.EqualTo(1));
+            Completed(runtime.SwitchLanguageAsync("fr"));
+            Assert.That(calls, Is.EqualTo(2));
+            go.SetActive(false); go.SetActive(true);
+            Assert.That(calls, Is.EqualTo(3), "Re-enabling reapplies the current language");
+        }
+
         [Test] public void LocalizedEventUsesBoundIndependentChannel()
         {
             var source = new ComponentSourceFixture(); var config = Track(source.CreateConfig("en", "ru"));
@@ -289,6 +487,24 @@ namespace SimplyLocalize.Tests
         }
     }
     // Lives in the consumer test assembly, exercising the public extension API without internals.
+    public sealed class CountingLocalizedText : LocalizedText
+    {
+        public int Refreshes;
+        public override void Refresh() { Refreshes++; base.Refresh(); }
+    }
+
+    public sealed class CustomChannelObserver : LocalizedComponentBase
+    {
+        public int Refreshes;
+        public override void Refresh() => Refreshes++;
+    }
+
+    public sealed class CountingProfileOverride : LocalizedProfileOverride
+    {
+        public int Refreshes;
+        public override void Refresh() { Refreshes++; base.Refresh(); }
+    }
+
     public sealed class CustomTextureConsumer : LocalizedAsset<Texture2D>
     {
         public Texture2D Value;

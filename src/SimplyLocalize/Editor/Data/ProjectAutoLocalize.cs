@@ -195,8 +195,8 @@ namespace SimplyLocalize.Editor.Data
                     {
                         entry = draftSet.AddEntry(candidate.Key); plan.edit.ValidateTextEntrySources(entry.Id);
                         if (plan.edit.HasStoredTextEntry(entry.Id)) throw new InvalidOperationException("Key already exists in a source: " + candidate.Key + ". Register it first or choose another key.");
-                        string resource = ResourcesEditorTextReader.ResourceAddress(plan.edit.ResolveTextWritePath(entry.Id, channel.DefaultLanguage, address));
-                        var connections = plan.edit.Draft.Sets.SelectMany(s => s.Sources.Where(l => l.Sources.Any(r => r.ProviderId == "resources" && r.Kind == LocalizationSourceKind.TextTable && string.Equals(r.Address, resource, StringComparison.OrdinalIgnoreCase)))
+                        string resource = plan.edit.AddressForPath(plan.edit.ResolveTextWritePath(entry.Id, channel.DefaultLanguage, address));
+                        var connections = plan.edit.Draft.Sets.SelectMany(s => s.Sources.Where(l => l.Sources.Any(r => r.IsProjectTable && r.Kind == LocalizationSourceKind.TextTable && string.Equals(r.Address, resource, StringComparison.OrdinalIgnoreCase)))
                             .Select(l => s.Name + " / " + l.Language)).ToArray();
                         if (connections.Length > 1) warnings.Add("Shared source " + resource + ": changes also affect " + string.Join(", ", connections) + ".");
                         plan.edit.SetTranslation(entry.Id, channel.DefaultLanguage, candidate.Text, address);

@@ -14,12 +14,11 @@ namespace SimplyLocalize.Editor.Windows.Tabs
         private Label summary, details, contextCount, resourceCount, eventCount, resourceEmpty, historyStatus, eventDetails;
         private ListView resources, history;
         private ScrollView ownerScroll;
-        private VisualElement sets, owners, resourcePane, detailPane;
+        private VisualElement sets, owners, workspace, resourcePane, detailPane;
         private Toggle recording;
-        private Foldout historySection;
+        private Foldout contextSection, historySection;
         private IVisualElementScheduledItem refresh;
         private static bool Dark => EditorGUIUtility.isProSkin;
-        private static Color Surface => Dark ? new Color(.19f, .19f, .19f) : new Color(.89f, .89f, .89f);
         private static Color Muted => Dark ? new Color(.68f, .68f, .68f) : new Color(.35f, .35f, .35f);
         private static Color Line => new Color(0, 0, 0, .15f);
         [InitializeOnLoadMethod] private static void RestoreRecording() => LocalizationResourceDiagnostics.RecordingEnabled = SessionState.GetBool(RecordingKey, false);
@@ -29,25 +28,28 @@ namespace SimplyLocalize.Editor.Windows.Tabs
             var root = new ScrollView { name = "resourceDiagnostics" };
             var stylesheet = AssetDatabase.LoadAssetAtPath<StyleSheet>("Packages/com.renkoff.simply-localize/Editor/Windows/Tabs/DiagnosticsTab.uss");
             if (stylesheet != null) root.styleSheets.Add(stylesheet);
-            root.style.flexGrow = 1; Pad(root, 16); container.Add(root);
+            LocalizationEditorStyle.Page(root); container.Add(root);
             var heading = Row(); heading.style.justifyContent = Justify.SpaceBetween; heading.style.flexWrap = Wrap.Wrap; root.Add(heading);
             var intro = new VisualElement(); heading.Add(intro);
-            intro.Add(Text("Resource diagnostics", 20, true));
-            intro.Add(Secondary("Live Resources sources · all localization runtimes"));
-            var actions = Row(); actions.style.marginTop = 6; heading.Add(actions);
-            var update = new Button(Refresh) { name = "refreshResources", text = "Refresh" }; update.style.height = 28; update.style.marginRight = 12; actions.Add(update);
-            var auto = new Toggle("Auto refresh · 1s") { name = "autoRefreshResources" }; actions.Add(auto);
+            intro.Add(LocalizationEditorStyle.Heading("Resource diagnostics"));
+            intro.Add(Secondary("Resources provider · all runtimes"));
+            var actions = Row(); heading.Add(actions);
+            var auto = new Toggle { text = "Auto refresh · 1s", name = "autoRefreshResources", style = { marginRight = 12 } }; actions.Add(auto);
+            var update = new Button(Refresh) { name = "refreshResources", text = "Refresh" };
+            LocalizationEditorStyle.Primary(update); actions.Add(update);
 
-            var metrics = Row(); metrics.style.marginTop = 14; metrics.style.marginBottom = 12; root.Add(metrics);
-            contextCount = Metric(metrics, "CONTEXTS", "contextCount");
-            resourceCount = Metric(metrics, "TRACKED OBJECTS", "trackedResourceCount");
-            eventCount = Metric(metrics, "RECORDED EVENTS", "recordedEventCount");
-            summary = Secondary(""); summary.name = "resourceSummary"; root.Add(summary);
+            var metrics = Row(); metrics.style.marginTop = LocalizationEditorStyle.Gap; root.Add(metrics);
+            contextCount = LocalizationEditorStyle.Metric(metrics, "Contexts", "contextCount");
+            resourceCount = LocalizationEditorStyle.Metric(metrics, "Tracked objects", "trackedResourceCount");
+            resourceCount.parent.tooltip = "This snapshot counts tracked objects. It does not measure memory usage.";
+            eventCount = LocalizationEditorStyle.Metric(metrics, "Recorded events", "recordedEventCount");
+            summary = new Label { name = "resourceSummary", style = { whiteSpace = WhiteSpace.Normal } };
+            LocalizationEditorStyle.Card(summary); root.Add(summary);
 
-            var contextSection = new Foldout { text = "Contexts / prepared sets", value = true }; contextSection.style.marginTop = 12; root.Add(contextSection);
+            contextSection = new Foldout { text = "Contexts and sets", value = true }; contextSection.style.marginTop = 12; root.Add(contextSection);
             sets = new VisualElement { name = "diagnosticSets" }; sets.style.marginTop = 6; contextSection.Add(sets);
 
-            var workspace = Row(); workspace.name = "resourceWorkspace"; workspace.style.alignItems = Align.Stretch; workspace.style.marginTop = 14; root.Add(workspace);
+            workspace = Row(); workspace.name = "resourceWorkspace"; workspace.style.alignItems = Align.Stretch; workspace.style.marginTop = 14; root.Add(workspace);
             resourcePane = Card(); resourcePane.name = "resourceBrowser"; resourcePane.style.flexGrow = 1; resourcePane.style.flexBasis = 0; workspace.Add(resourcePane);
             resourcePane.Add(Text("Resources", 15, true));
             filter = new TextField("Search") { name = "resourceFilter", tooltip = "Name, type, context, source language or address" };
@@ -126,7 +128,7 @@ namespace SimplyLocalize.Editor.Windows.Tabs
             owners.Clear();
             ownerScroll.style.height = item == null ? 80 : 260;
             details.text = item == null ? "Select a resource" : item.Name;
-            if (item == null) { owners.Add(Secondary("Choose a row on the left to see who holds the object and where it was loaded from.")); return; }
+            if (item == null) return;
             owners.Add(Secondary(item.Type + " · Instance #" + item.InstanceId));
             var policy = Text(item.UnloadWhenUnused ? "Unloads after the last owner" : "Borrowed · no native unload", 12, true);
             policy.style.marginTop = 10; policy.style.marginBottom = 8; owners.Add(policy);
@@ -147,9 +149,8 @@ namespace SimplyLocalize.Editor.Windows.Tabs
             snapshot = LocalizationResourceDiagnostics.Capture(); recording.SetValueWithoutNotify(snapshot.RecordingEnabled);
             contextCount.text = snapshot.Sets.Select(s => s.Owner.ContextId).Distinct().Count().ToString();
             resourceCount.text = snapshot.Resources.Count.ToString(); eventCount.text = snapshot.History.Count.ToString();
-            summary.text = "Current snapshot · tracked objects, not memory usage";
             sets.Clear();
-            if (snapshot.Sets.Count == 0) sets.Add(Secondary("No active source leases. Initialize localization or acquire a content set to load its sources."));
+            contextSection.style.display = snapshot.Sets.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
             foreach (var set in snapshot.Sets)
             {
                 var card = Card(); card.style.marginBottom = 6; sets.Add(card);
@@ -162,20 +163,29 @@ namespace SimplyLocalize.Editor.Windows.Tabs
             RenderResources();
             long? selected = (history.selectedItem as LocalizationResourceEvent)?.Sequence;
             var events = snapshot.History.Reverse().ToList(); history.itemsSource = events; history.ClearSelection(); history.Rebuild();
+            history.style.display = eventDetails.style.display = events.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
             eventDetails.text = "Select an event for details.";
             int index = events.FindIndex(e => e.Sequence == selected); if (index >= 0) history.SetSelection(index);
-            historyStatus.text = (snapshot.RecordingEnabled ? "Recording" : "Recording paused") + $" · {events.Count} / 256 events · {snapshot.DroppedEvents} older events dropped";
-            if (events.Count == 0) historyStatus.text += "\nEnable recording before the action you want to inspect.";
+            historyStatus.text = events.Count > 0 ? $"{events.Count} / 256 events"
+                : snapshot.RecordingEnabled ? "Waiting for events…" : "Enable recording before the action you want to inspect.";
+            if (snapshot.DroppedEvents > 0) historyStatus.text += $" · {snapshot.DroppedEvents} older events dropped";
         }
         private void RenderResources()
         {
             if (snapshot == null || resources == null) return;
+            bool empty = snapshot.Resources.Count == 0;
+            workspace.style.display = empty ? DisplayStyle.None : DisplayStyle.Flex;
+            summary.style.display = empty ? DisplayStyle.Flex : DisplayStyle.None;
+            summary.text = snapshot.Sets.Count == 0
+                ? "Initialize localization in Play Mode, then refresh to see tracked objects."
+                : "No tracked objects in the active sets.";
             int? selectedId = (resources.selectedItem as LocalizationResourceInfo)?.InstanceId;
             string query = filter.value ?? "";
             var rows = snapshot.Resources.Where(r => (r.Name + " " + r.Type + " " + string.Join(" ", r.Owners.Select(o => o.ContextName + " " + o.Address + " " + o.SourceLanguage))).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             resources.itemsSource = rows; resources.ClearSelection(); resources.Rebuild(); ShowResource(null);
             resources.style.display = rows.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-            resourceEmpty.text = rows.Count == 0 ? (snapshot.Resources.Count == 0 ? "No tracked resources in this snapshot." : "No resources match your search.") : rows.Count + " objects · select a row to inspect";
+            resourceEmpty.text = rows.Count == 0 ? "No resources match your search." : "";
+            resourceEmpty.style.display = rows.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
             int index = rows.FindIndex(r => r.InstanceId == selectedId); if (index >= 0) resources.SetSelection(index);
         }
         private static string EventTitle(LocalizationResourceEventKind kind) => kind switch {
@@ -190,8 +200,14 @@ namespace SimplyLocalize.Editor.Windows.Tabs
         private static Label Secondary(string value) { var label = Text(value, 12); label.style.color = Muted; label.style.whiteSpace = WhiteSpace.Normal; return label; }
         private static void Ellipsis(Label label) { label.style.overflow = Overflow.Hidden; label.style.textOverflow = TextOverflow.Ellipsis; label.style.whiteSpace = WhiteSpace.NoWrap; }
         private static Label Cell(string text, string name, int width, bool grow = false) { var label = Secondary(text); label.name = name; Ellipsis(label); label.style.minWidth = 0; if (grow) label.style.flexGrow = 1; else { label.style.width = width; label.style.flexShrink = 0; } return label; }
-        private static VisualElement Card() { var card = new VisualElement(); Pad(card, 12); card.style.backgroundColor = Surface; card.style.borderTopLeftRadius = card.style.borderTopRightRadius = card.style.borderBottomLeftRadius = card.style.borderBottomRightRadius = 5; card.style.minWidth = 0; return card; }
-        private static Label Metric(VisualElement parent, string title, string name) { var card = Card(); card.style.flexGrow = 1; card.style.flexBasis = 0; card.style.marginRight = 6; parent.Add(card); var number = Text("0", 24, true); number.name = name; card.Add(number); card.Add(Secondary(title)); return number; }
+        private static VisualElement Card()
+        {
+            var card = new VisualElement();
+            LocalizationEditorStyle.Card(card);
+            card.style.marginTop = 0;
+            card.style.minWidth = 0;
+            return card;
+        }
         private static Label Badge(string state) { var label = Text(state == "PreparingAudio" ? "Preparing audio" : state == "WaitingForAudio" ? "Waiting for audio" : state, 11, true); label.style.color = StateColor(state); label.style.marginLeft = 8; return label; }
         private static Color StateColor(string state)
         {

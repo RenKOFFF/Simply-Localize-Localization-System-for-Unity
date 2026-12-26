@@ -25,7 +25,8 @@ namespace SimplyLocalize.Editor.Data
 
         internal GoogleSheetBinding(LocalizationProjectConfig config, string channel, TranslationTableLibrary.Table table, bool release = false)
         {
-            string key = string.Join("\n", AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(config)), channel, table.SetId, table.Provider, table.Pattern);
+            string key = string.Join("\n", AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(config)),
+                channel, table.SetId, table.Provider, table.Pattern);
             Path = (release ? DirectoryName + "/Release" : DirectoryName) + "/" + GoogleWorksheet.Hash(key) + ".json";
             before = EditorFileTransaction.Read(Path);
             if (before == null) return;
@@ -111,8 +112,7 @@ namespace SimplyLocalize.Editor.Data
         {
             var library = new TranslationTableLibrary(config, channel, onlySet: table.SetId);
             var current = library.Tables.SingleOrDefault(t => t.Provider == table.Provider && t.Pattern == table.Pattern);
-            if (current == null || current.Addresses.Count != table.Addresses.Count ||
-                !table.Addresses.All(p => current.Addresses.TryGetValue(p.Key, out var address) && address == p.Value))
+            if (current == null || !table.SameSources(current))
                 throw new InvalidOperationException("Table sources changed. Reopen the Tools tab.");
             var data = EditorProjectTextData.Load(config, channel, table.SetId);
             return LocalRows(data, table, languages);
@@ -142,9 +142,9 @@ namespace SimplyLocalize.Editor.Data
             var reader = new ResourcesEditorTextReader();
             var sharedAddresses = new HashSet<string>(edit.Draft.Sets
                 .SelectMany(s => s.Sources).SelectMany(r => r.Sources)
-                .Where(s => s.Kind == LocalizationSourceKind.TextTable && s.ProviderId == table.Provider)
-                .GroupBy(s => s.Address, StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Count() > 1).Select(g => g.Key), StringComparer.OrdinalIgnoreCase);
+                .Where(s => s.Kind == LocalizationSourceKind.TextTable && s.IsProjectTable)
+                .GroupBy(s => s.ProviderId + "\n" + s.LoadKey, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).SelectMany(g => g.Select(s => s.Address)), StringComparer.OrdinalIgnoreCase);
             var protectedKeys = new HashSet<string>(StringComparer.Ordinal);
             var unregistered = new HashSet<string>(StringComparer.Ordinal);
             var registered = new HashSet<string>(set.Entries.Where(e => e.Kind == LocalizationEntryKind.Text).Select(e => e.Key), StringComparer.Ordinal);

@@ -42,13 +42,6 @@
     margin-bottom: 0;
 }
 
-.asset-language-row {
-    padding-top: 8px;
-    padding-bottom: 8px;
-    border-bottom-width: 1px;
-    border-bottom-color: rgba(128, 128, 128, 0.24);
-}
-
 .asset-preview {
     margin-top: 6px;
     flex-shrink: 0;

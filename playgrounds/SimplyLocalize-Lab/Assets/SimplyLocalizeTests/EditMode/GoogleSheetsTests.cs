@@ -77,8 +77,12 @@ namespace SimplyLocalize.Tests
                 var mode = tools.Q<PopupField<string>>("sheetUpdateMode");
                 Assert.That(mode.value, Is.EqualTo("Off"));
                 mode.index = 1; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.Background));
+                var warning = tools.Q<HelpBox>("sheetStartupWarning");
+                Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.None));
                 mode.index = 2; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.WaitAtStartup));
+                Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 mode.index = 0; Assert.That(config.SheetUpdates, Is.EqualTo(SheetUpdateMode.Off));
+                Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.None));
                 Assert.That(tools.Q<Foldout>("worksheetLink"), Is.Null);
                 var field = tools.Q<TextField>("sheetsUrl");
                 Assert.That(field.value, Is.EqualTo(binding.Target.Document + "#gid=17"));
@@ -89,13 +93,44 @@ namespace SimplyLocalize.Tests
                 }
                 Click("sheetsUnlink");
                 Assert.That(File.Exists(binding.Path), Is.False);
+                Assert.That(tools.Q<Button>("sheetsUnlink").style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(tools.Q<ToolbarMenu>("sheetsUrlCopy").style.display.value, Is.EqualTo(DisplayStyle.None));
                 field.value = url.Replace("edit#", "edit?gid=0#");
+                Assert.That(tools.Q<Button>("sheetsLink").style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 Click("sheetsLink");
+                Assert.That(tools.Q<Button>("sheetsUnlink").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+                Assert.That(tools.Q<ToolbarMenu>("sheetsUrlCopy").style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 Assert.That(new GoogleSheetBinding(config, config.MainChannelId, table).Target.Url, Is.EqualTo(url));
                 Assert.That(File.ReadAllText(FileFor("en")), Is.EqualTo(original));
                 Assert.That(server.Writes, Is.Zero);
             }
             finally { host.Close(); }
+        }
+
+        [Test] public void WorkingWorksheetHighlightsOneNextActionAndNeverDisconnect()
+        {
+            var sheets = new GoogleSheetsView(config, config.MainChannelId, table.SetId, null);
+            var account = sheets.Q<Button>("sheetsConnect");
+            var compare = sheets.Q<Button>("sheetsPreview");
+            var apply = sheets.Q<Button>("sheetsApply");
+            var reference = new Button();
+            LocalizationEditorStyle.Primary(reference);
+            void ExpectPrimary(Button expected)
+            {
+                foreach (var button in new[] { account, compare, apply, sheets.Q<Button>("sheetsLink") })
+                    Assert.That(button.style.backgroundColor == reference.style.backgroundColor, Is.EqualTo(button == expected), button.name);
+            }
+
+            sheets.RefreshSyncActions(false);
+            ExpectPrimary(account);
+            sheets.RefreshSyncActions(true);
+            Assert.That(account.text, Does.Contain("Disconnect"));
+            ExpectPrimary(compare);
+            sheets.ShowPreview(Preview());
+            sheets.RefreshSyncActions(true);
+            ExpectPrimary(apply);
+            sheets.RefreshSyncActions(false);
+            ExpectPrimary(account);
         }
 
         [Test] public void SheetsPreviewSelectsAChangeAndHidesEmptyReviewAfterSync()

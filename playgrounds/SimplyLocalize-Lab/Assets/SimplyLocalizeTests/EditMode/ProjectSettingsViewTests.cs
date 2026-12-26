@@ -40,6 +40,60 @@ namespace SimplyLocalize.Tests
         { var button = Field<Button>(name); Assert.That(button, Is.Not.Null); using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit); }
         private void Save() { EditorUtility.SetDirty(config); AssetDatabase.SaveAssetIfDirty(config); }
 
+        [Test] public void LanguagePacksAreOptInAndTemplateChoicesDoNotModifyProjectLanguages()
+        {
+            Open();
+            Assert.IsFalse(Field<Toggle>("enableLanguagePacks").value);
+            Assert.AreEqual(DisplayStyle.None, Field<VisualElement>("languagePackForm").style.display.value);
+            Assert.IsFalse(Field<Button>("showPackFolder").enabledSelf);
+            Field<Toggle>("enableLanguagePacks").value = true;
+            Assert.IsTrue(config.EnableLanguagePacks);
+            Assert.IsFalse(EditorUtility.IsDirty(config));
+            Assert.IsTrue(Field<Button>("showPackFolder").enabledSelf);
+            Assert.AreEqual(DisplayStyle.Flex, Field<VisualElement>("languagePackForm").style.display.value);
+            Assert.AreEqual(DisplayStyle.None, Field<VisualElement>("languagePackOptions").style.display.value);
+            Field<TextField>("languagePackCode").value = "pl";
+            Assert.AreEqual("pl-community", Field<TextField>("languagePackId").value);
+            Assert.AreEqual("pl-community.slang.json", Field<Label>("languagePackFilename").text);
+            Assert.IsNotEmpty(Field<TextField>("languagePackDisplayName").value);
+            Field<DropdownField>("languagePackFallback").value = "ru";
+            Assert.AreEqual("ru", Field<DropdownField>("languagePackSample").value);
+            Field<DropdownField>("languagePackMode").index = 1;
+            Assert.AreEqual("en", Field<DropdownField>("languagePackTarget").value);
+            Assert.AreEqual(DisplayStyle.None, Field<TextField>("languagePackCode").style.display.value);
+            Assert.AreEqual(DisplayStyle.Flex, Field<DropdownField>("languagePackTarget").style.display.value);
+            Assert.AreEqual("en-community", Field<TextField>("languagePackId").value);
+            Assert.IsFalse(config.Languages.Any(l => l.Code == "pl"));
+            Click("exportLanguagePack");
+            Assert.That(Field<HelpBox>("languagePackStatus").text, Does.Contain("no registered text"));
+            Undo.PerformUndo();
+            Assert.IsFalse(config.EnableLanguagePacks);
+            Assert.IsFalse(Field<Toggle>("enableLanguagePacks").value);
+        }
+
+        [Test] public void PackDraftCanBePreparedBeforeEnablingAndSurvivesSettingsRefresh()
+        {
+            Open();
+            Field<Foldout>("languagePackDetails").value = true;
+            Field<TextField>("languagePackCode").value = "pl";
+            Field<Foldout>("languagePackAdvanced").value = true;
+            Assert.AreEqual(DisplayStyle.Flex, Field<VisualElement>("languagePackOptions").style.display.value);
+            Field<DropdownField>("languagePackSample").value = "ru";
+            Field<TextField>("languagePackId").value = "community-pl";
+            Field<TextField>("languagePackDisplayName").value = "Polski (PL)";
+            Assert.IsFalse(config.EnableLanguagePacks);
+            Field<Toggle>("enableLanguagePacks").value = true;
+            Assert.IsTrue(Field<Foldout>("languagePackAdvanced").value);
+            Assert.AreEqual("pl", Field<TextField>("languagePackCode").value);
+            Assert.AreEqual("Polski (PL)", Field<TextField>("languagePackDisplayName").value);
+            Assert.AreEqual("ru", Field<DropdownField>("languagePackSample").value);
+            Assert.AreEqual("community-pl.slang.json", Field<Label>("languagePackFilename").text);
+            Field<Foldout>("languagePackDetails").value = false;
+            Field<Toggle>("autoDetectLanguage").value = true;
+            Assert.IsFalse(Field<Foldout>("languagePackDetails").value);
+            Assert.IsTrue(config.EnableLanguagePacks);
+        }
+
         [Test] public void LegacyDataTypesRemainReadableButAreNotOfferedForNewProjects()
         {
             Assert.That(typeof(LocalizationConfig).GetCustomAttributes(typeof(CreateAssetMenuAttribute), false), Is.Empty);

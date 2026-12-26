@@ -24,10 +24,10 @@ namespace SimplyLocalize.Editor.Windows
         private readonly IntegerField minimum;
         private readonly TextField prefix, custom, detail;
         private readonly DropdownField destination;
-        private readonly Label summary, previewSummary;
-        private readonly HelpBox status, warnings;
+        private readonly Label summary, reviewTitle, previewSummary;
+        private readonly HelpBox status, warnings, prefabWarning;
         private readonly ListView rows;
-        private readonly Button preview, apply, cancel;
+        private readonly Button scan, preview, apply, cancel;
         private List<AutoLocalizeCandidate> candidates = new();
         private AutoLocalizePlan plan;
         public IReadOnlyList<AutoLocalizeCandidate> Candidates => candidates.AsReadOnly();
@@ -45,11 +45,12 @@ namespace SimplyLocalize.Editor.Windows
                 throw new InvalidOperationException("Restore the original config, channel and content set before rebuilding this scan preview.");
             ClearScan(); scope.SetValueWithoutNotify(state.SelectedObjects ? ScanScope.SelectedObjects : ScanScope.ActiveScene);
             prefabs.SetValueWithoutNotify(state.Prefabs); pattern.SetValueWithoutNotify(state.Pattern); custom.SetValueWithoutNotify(state.Custom); prefix.SetValueWithoutNotify(state.Prefix);
+            UpdatePrefabWarning();
             custom.style.display = state.Pattern == AutoLocalizeKeyPattern.Custom ? DisplayStyle.Flex : DisplayStyle.None;
             minimum.SetValueWithoutNotify(state.Minimum); skipNumeric.SetValueWithoutNotify(state.SkipNumeric); skipLocalized.SetValueWithoutNotify(state.SkipLocalized);
             if (destination.choices.Contains(state.Destination)) destination.SetValueWithoutNotify(state.Destination);
             ShowCandidates(state.Candidates.Select(c => new AutoLocalizeCandidate(c)).ToList());
-            if (candidates.Count > 0) ShowError("Scan choices restored. Build and review a new preview before applying; changed objects will require a new scan.");
+            if (candidates.Count > 0) ShowError("Scan choices restored. Review a new preview before applying. Scan again if objects have changed.");
         }
 
         public ProjectAutoLocalizeView(LocalizationProjectConfig config, string channelId = null, string setId = null, Action changed = null)
@@ -59,13 +60,21 @@ namespace SimplyLocalize.Editor.Windows
             var channel = config.Channels.Single(c => c.Id == this.channelId);
             this.setId = setId ?? channel.DefaultSetId; this.changed = changed;
             var set = config.Sets.Single(s => s.Id == this.setId);
-            name = "projectAutoLocalize"; style.flexGrow = 1; horizontalScrollerVisibility = ScrollerVisibility.Hidden;
-            var page = new VisualElement { style = { maxWidth = 760, paddingLeft = 12, paddingRight = 12, flexShrink = 0 } }; Add(page);
-            var card = new VisualElement(); LanguagePickerStyle.Card(card); page.Add(card);
-            card.Add(LanguagePickerStyle.Heading("Scan text components"));
-            card.Add(new Label("New translations use " + channel.DefaultLanguage + " in " + set.Name + ".")
-                { name = "autoContext", style = { whiteSpace = WhiteSpace.Normal, marginTop = 4, marginBottom = 8 } });
-            settings = new VisualElement { name = "autoSettings" }; card.Add(settings);
+            name = "projectAutoLocalize"; horizontalScrollerVisibility = ScrollerVisibility.Hidden;
+            LocalizationEditorStyle.Page(this);
+            var scanCard = new VisualElement { name = "autoScanCard" };
+            LocalizationEditorStyle.Card(scanCard);
+            scanCard.style.marginTop = 0;
+            Add(scanCard);
+            var scanHeader = LocalizationEditorStyle.Header(LocalizationEditorStyle.Heading("Scan text components"));
+            scanCard.Add(scanHeader);
+            var language = config.Languages.FirstOrDefault(l => l.Code == channel.DefaultLanguage);
+            string languageName = language == null || language.DisplayName == language.Code
+                ? channel.DefaultLanguage : language.DisplayName + " (" + language.Code + ")";
+            scanCard.Add(new Label("New entries use " + languageName + " in " + set.Name + ".")
+                { name = "autoContext", enableRichText = false, style = { whiteSpace = WhiteSpace.Normal, marginBottom = 8 } });
+            settings = new VisualElement { name = "autoSettings" };
+            scanCard.Add(settings);
             scope = new EnumField("Scan scope", ScanScope.ActiveScene) { name = "autoScope" }; settings.Add(scope);
             prefabs = new EnumField("Prefabs", AutoLocalizePrefabMode.Skip) { name = "autoPrefabs", tooltip = "Skip excludes prefab instances. Instance Overrides changes only scene instances. Prefab Assets edits source assets using their original text." }; settings.Add(prefabs);
             var scanning = new Foldout { text = "Text filters", name = "autoFilters", value = false }; settings.Add(scanning);
@@ -82,34 +91,69 @@ namespace SimplyLocalize.Editor.Windows
                 .Where(s => s.Kind == LocalizationSourceKind.TextTable).Select(s => s.Address).Distinct().ToList();
             addresses.Insert(0, "Automatic"); destination = new DropdownField("Text source", addresses, 0) { name = "autoDestination", tooltip = "Automatic requires a single source. If none exists, preview proposes a new JSON file." }; settings.Insert(2, destination);
             destination.RegisterValueChangedCallback(e => { CancelPreview(); e.StopPropagation(); });
-            var scan = new Button(() => Scan((ScanScope)scope.value == ScanScope.SelectedObjects ? Selection.gameObjects : SceneManager.GetActiveScene().GetRootGameObjects())) { text = "Scan for text", name = "autoScan" };
-            LanguagePickerStyle.Primary(scan); scan.style.alignSelf = Align.FlexStart; scan.style.marginTop = 8; card.Add(scan);
+            prefabWarning = new HelpBox("Applying changes edits the original prefab files and affects their instances.", HelpBoxMessageType.Warning)
+                { name = "autoPrefabWarning", style = { marginTop = 8 } };
+            scanCard.Add(prefabWarning);
+            prefabs.RegisterValueChangedCallback(_ => UpdatePrefabWarning());
+            UpdatePrefabWarning();
+            scan = new Button(() => Scan((ScanScope)scope.value == ScanScope.SelectedObjects ? Selection.gameObjects : SceneManager.GetActiveScene().GetRootGameObjects()))
+                { text = "Scan for text", name = "autoScan", tooltip = "Review detected text and edit generated keys before saving." };
+            scanHeader.Add(scan);
+            summary = new Label { name = "autoSummary", style = { whiteSpace = WhiteSpace.Normal, marginTop = 8 } };
+            scanCard.Add(summary);
             settings.RegisterCallback<ChangeEvent<Enum>>(_ => ClearScan());
             skipNumeric.RegisterValueChangedCallback(_ => ClearScan()); skipLocalized.RegisterValueChangedCallback(_ => ClearScan());
             settings.RegisterCallback<ChangeEvent<int>>(_ => ClearScan()); settings.RegisterCallback<ChangeEvent<string>>(_ => ClearScan());
-            status = new HelpBox("", HelpBoxMessageType.Error) { name = "autoStatus" }; status.style.display = DisplayStyle.None; page.Add(status);
-            summary = new Label { name = "autoSummary", style = { marginTop = 10, whiteSpace = WhiteSpace.Normal } }; page.Add(summary);
-            results = new VisualElement { name = "autoReview" }; page.Add(results);
-            selection = new VisualElement { name = "autoSelection", style = { flexDirection = FlexDirection.Row } };
-            selection.Add(new Button(() => SelectAll(true)) { text = "Select all" }); selection.Add(new Button(() => SelectAll(false)) { text = "Select none" }); results.Add(selection);
+            results = new VisualElement { name = "autoReview" };
+            LocalizationEditorStyle.Card(results);
+            Add(results);
+            reviewTitle = LocalizationEditorStyle.Heading("Review keys");
+            reviewTitle.name = "autoReviewTitle";
+            var reviewHeader = LocalizationEditorStyle.Header(reviewTitle);
+            selection = new VisualElement { name = "autoSelection", style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+            selection.Add(new Button(() => SelectAll(true)) { text = "Select all" });
+            selection.Add(new Button(() => SelectAll(false)) { text = "Select none" });
+            preview = new Button(() => PreviewChanges()) { text = "Preview changes", name = "autoPreview", style = { marginLeft = 14 } };
+            LocalizationEditorStyle.Primary(preview);
+            selection.Add(preview);
+            reviewHeader.Add(selection);
+            results.Add(reviewHeader);
+            previewSummary = new Label { name = "autoPreviewSummary", enableRichText = false,
+                style = { whiteSpace = WhiteSpace.Normal, marginBottom = 8 } };
+            results.Add(previewSummary);
+            warnings = new HelpBox("", HelpBoxMessageType.Warning) { name = "autoWarnings", style = { display = DisplayStyle.None, marginBottom = 8 } };
+            results.Add(warnings);
+            // Keep the save action below the preview so a double-click on Preview cannot apply it.
+            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, justifyContent = Justify.FlexEnd } };
+            cancel = new Button(CancelPreview) { text = "Cancel preview", name = "autoCancel", style = { height = 28, marginRight = 8, marginBottom = 8 } };
+            actions.Add(cancel);
+            apply = new Button(() => ApplyPreview()) { text = "Apply and save", name = "autoApply" };
+            LocalizationEditorStyle.Primary(apply);
+            actions.Add(apply);
+            results.Add(actions);
+            var columns = new Toolbar { style = { paddingLeft = 28, marginBottom = 2 } };
+            columns.Add(new Label("Key") { style = { flexGrow = 1, flexBasis = 0 } });
+            columns.Add(new Label("Component text") { style = { flexGrow = 1, flexBasis = 0 } });
+            results.Add(columns);
             rows = new ListView { name = "autoResults", fixedItemHeight = 30, virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
                 makeItem = MakeRow, bindItem = BindRow, itemsSource = candidates };
             rows.RegisterSelectionChanged(selected => ShowDetail(selected.FirstOrDefault() as AutoLocalizeCandidate)); results.Add(rows);
-            detail = new TextField { name = "autoDetail", multiline = true, isReadOnly = true }; detail.style.height = 85; results.Add(detail);
-            previewSummary = new Label { name = "autoPreviewSummary", style = { whiteSpace = WhiteSpace.Normal, marginTop = 6 } }; results.Add(previewSummary);
-            warnings = new HelpBox("", HelpBoxMessageType.Warning) { name = "autoWarnings" }; warnings.style.display = DisplayStyle.None; results.Add(warnings);
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row } };
-            preview = new Button(() => PreviewChanges()) { text = "Preview changes", name = "autoPreview" }; LanguagePickerStyle.Primary(preview); actions.Add(preview);
-            apply = new Button(() => ApplyPreview()) { text = "Apply and save", name = "autoApply" }; LanguagePickerStyle.Primary(apply); actions.Add(apply);
-            cancel = new Button(CancelPreview) { text = "Cancel preview", name = "autoCancel" }; actions.Add(cancel); results.Add(actions);
+            detail = new TextField { name = "autoDetail", multiline = true, isReadOnly = true, tooltip = "Focused component and original text",
+                style = { height = 80, marginTop = 8 } };
+            results.Add(detail);
+            status = new HelpBox("", HelpBoxMessageType.Error) { name = "autoStatus", style = { display = DisplayStyle.None, marginTop = 8 } };
+            Add(status);
             foreach (var child in contentContainer.Children()) child.style.flexShrink = 0;
             UpdateSummary(); apply.SetEnabled(false); RegisterCallback<DetachFromPanelEvent>(_ => Dispose());
         }
+        private void UpdatePrefabWarning() => prefabWarning.style.display =
+            (AutoLocalizePrefabMode)prefabs.value == AutoLocalizePrefabMode.PrefabAssets ? DisplayStyle.Flex : DisplayStyle.None;
         private VisualElement MakeRow()
         {
             var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
-            var selected = new Toggle { name = "selected", style = { width = 24 } }; row.Add(selected);
-            var key = new TextField { name = "key", style = { flexGrow = 1, flexBasis = 0, minWidth = 100 } }; row.Add(key);
+            var selected = new Toggle { name = "selected", tooltip = "Include this component in the preview", style = { width = 24 } }; row.Add(selected);
+            var key = new TextField { name = "key", tooltip = "Edit the generated key before previewing changes.",
+                style = { flexGrow = 1, flexBasis = 0, minWidth = 100 } }; row.Add(key);
             var text = new Label { name = "text", enableRichText = false, style = { flexGrow = 1, flexBasis = 0, marginLeft = 10, overflow = Overflow.Hidden, textOverflow = TextOverflow.Ellipsis } }; row.Add(text);
             selected.RegisterValueChangedCallback(e => { if (row.userData is AutoLocalizeCandidate c && plan == null) { c.Selected = e.newValue; UpdateSummary(); } });
             key.RegisterValueChangedCallback(e => { if (row.userData is AutoLocalizeCandidate c && plan == null) c.Key = e.newValue; }); return row;
@@ -145,7 +189,7 @@ namespace SimplyLocalize.Editor.Windows
                 plan = ProjectAutoLocalize.Preview(config, candidates, channelId, setId, destination.index == 0 ? null : destination.value);
                 int scene = plan.Bindings.Count(b => b.PrefabPath == null), assets = plan.Bindings.Select(b => b.PrefabPath).Where(p => p != null).Distinct().Count();
                 previewSummary.text = "Bindings: " + plan.Bindings.Count + " · New entries: " + plan.Bindings.Count(b => b.CreatesEntry)
-                    + " · Scene objects: " + scene + " · Prefab files: " + assets
+                    + (scene > 0 ? " · Scene objects: " + scene : "") + (assets > 0 ? " · Prefab files: " + assets : "")
                     + (plan.CreatedSourcePath == null ? "" : "\nCreate text source: " + plan.CreatedSourcePath)
                     + (scene > 0 ? "\nSave the scene after applying these bindings." : "");
                 warnings.text = string.Join("\n", plan.Warnings); warnings.style.display = plan.Warnings.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
@@ -158,9 +202,10 @@ namespace SimplyLocalize.Editor.Windows
         public bool ApplyPreview()
         {
             if (plan == null || !apply.enabledSelf) { ShowError("Prepare a valid preview first."); return false; }
+            bool saveScene = plan.Bindings.Any(b => b.PrefabPath == null);
             try { plan.Apply(); }
             catch (Exception error) { ShowError(error.Message + " Scan again before applying."); apply.SetEnabled(false); return false; }
-            ClearScan(); SetSummary("Bindings and translations saved. Save the scene to keep its changes.");
+            ClearScan(); SetSummary(saveScene ? "Bindings and translations saved. Save the scene to keep its changes." : "Prefab bindings and translations saved.");
             changed?.Invoke(); return true;
         }
         public void CancelPreview()
@@ -183,9 +228,14 @@ namespace SimplyLocalize.Editor.Windows
         private void UpdateSummary()
         {
             bool found = candidates.Count > 0;
-            SetSummary(found ? "Found: " + candidates.Count + " · Selected: " + candidates.Count(c => c.Selected) : "");
+            SetSummary(found ? candidates.Count(c => c.Selected) + " of " + candidates.Count + " selected" : "");
+            reviewTitle.text = plan == null ? "Review keys" : "Preview changes";
             results.style.display = found ? DisplayStyle.Flex : DisplayStyle.None;
-            selection.style.display = preview.style.display = plan == null ? DisplayStyle.Flex : DisplayStyle.None;
+            selection.style.display = preview.style.display = found && plan == null ? DisplayStyle.Flex : DisplayStyle.None;
+            scan.text = found ? "Scan again" : "Scan for text";
+            LocalizationEditorStyle.Primary(scan, !found);
+            if (found) scan.style.height = 28;
+            scan.SetEnabled(plan == null);
             apply.style.display = cancel.style.display = previewSummary.style.display = plan != null ? DisplayStyle.Flex : DisplayStyle.None;
             preview.SetEnabled(plan == null && candidates.Any(c => c.Selected)); DraftChanged?.Invoke();
         }
@@ -208,7 +258,13 @@ namespace SimplyLocalize.Editor.Windows
             if (!EditorUtility.DisplayDialog("Auto-Localize scan", "Discard this scan and its preview? Nothing has been saved.", "Discard", "Cancel")) return false;
             ClearScan(); return true;
         }
-        private void ShowError(string message) { status.text = message ?? ""; status.style.display = string.IsNullOrEmpty(message) ? DisplayStyle.None : DisplayStyle.Flex; }
+        private void ShowError(string message)
+        {
+            status.text = message ?? "";
+            status.style.display = string.IsNullOrEmpty(message) ? DisplayStyle.None : DisplayStyle.Flex;
+            if (!string.IsNullOrEmpty(message) && panel != null)
+                status.schedule.Execute(() => { if (status.style.display.value == DisplayStyle.Flex) ScrollTo(status); });
+        }
         public void Dispose() => ClearScan();
     }
 }

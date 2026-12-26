@@ -1,0 +1,126 @@
+// Compiled with SetCallAnalysis.cs.txt using the editor's Roslyn. No project code is executed.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+static class ResourcePathAnalysis
+{
+    // A placeholder is not a literal character in a file name.
+    const string Hole = "\0";
+
+    public static void Scan(SemanticModel model, List<object> results)
+    {
+        var tree = model.SyntaxTree;
+        var root = tree.GetRoot();
+        foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+        {
+            if (creation.ArgumentList == null || creation.ArgumentList.Arguments.Count < 3) continue;
+            var constructor = model.GetSymbolInfo(creation).Symbol as IMethodSymbol;
+            if (constructor?.ContainingType.ToDisplayString() != "SimplyLocalize.LocalizationSourceReference") continue;
+            var provider = Argument(creation.ArgumentList, "providerId", 0);
+            var address = Argument(creation.ArgumentList, "address", 1);
+            if (provider == null || address == null) continue;
+            var providerId = model.GetConstantValue(provider);
+            if (providerId.HasValue && providerId.Value as string == "resources")
+                Add(creation, "LocalizationSourceReference", address, "resource");
+        }
+
+        // Cheap filter for identifiers passed to unknown helpers. Resolve the actual local
+        // through its symbol below so equally named variables in other scopes stay separate.
+        var possiblePaths = new HashSet<string>(root.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+            .Where(d => d.Initializer != null && CouldBePath(d.Initializer.Value))
+            .Select(d => d.Identifier.ValueText));
+        foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var args = call.ArgumentList.Arguments;
+            if (args.Count == 0) continue;
+            string name = (call.Expression as SimpleNameSyntax ?? (call.Expression as MemberAccessExpressionSyntax)?.Name)?.Identifier.ValueText;
+            if (name == null) continue;
+            bool load = name == "Load" || name == "LoadAsync" || name == "LoadAll";
+            bool asset = name == "LoadAssetAtPath" || name == "LoadAllAssetsAtPath" || name == "LoadMainAssetAtPath"
+                || name == "LoadAllAssetRepresentationsAtPath" || name == "AssetPathToGUID" || name == "ImportAsset";
+            bool file = name.StartsWith("Read", StringComparison.Ordinal) || name.StartsWith("Write", StringComparison.Ordinal)
+                || name == "Open" || name == "OpenRead" || name == "Exists";
+            if (load || asset || file)
+            {
+                var method = model.GetSymbolInfo(call).Symbol as IMethodSymbol;
+                string type = method?.ContainingType.ToDisplayString();
+                bool resource = load && type == "UnityEngine.Resources";
+                if (resource || asset && type == "UnityEditor.AssetDatabase" || file && type == "System.IO.File")
+                {
+                    var path = Argument(call.ArgumentList, method.Parameters[0].Name, 0);
+                    if (path != null) Add(call, method.ContainingType.Name + "." + name, path,
+                        resource ? name == "LoadAll" ? "folder" : "resource" : "asset");
+                    continue;
+                }
+                // A resolved Load on a different type is not a Unity Resources call.
+                if (load && method != null) continue;
+            }
+
+            // Custom importers may forward a constructed path. Only report these as hints.
+            if (name == "Combine" || name == "Log" || name == "LogError" || name == "LogWarning" || name == "WriteLine") continue;
+            foreach (var argument in args)
+            {
+                var expression = argument.Expression;
+                if (CouldBePath(expression) || expression is IdentifierNameSyntax id && possiblePaths.Contains(id.Identifier.ValueText))
+                    Add(call, name, expression, "hint");
+            }
+        }
+
+        void Add(SyntaxNode call, string method, ExpressionSyntax path, string kind)
+        {
+            var pattern = Pattern(model, path, 0);
+            var constant = model.GetConstantValue(path);
+            bool exact = constant.HasValue && constant.Value is string;
+            if ((kind == "hint" || kind == "asset") && pattern == Hole) return;
+            var span = call.GetLocation().GetLineSpan();
+            var code = call.ToString().Replace('\r', ' ').Replace('\n', ' ');
+            results.Add(new { File = tree.FilePath, Line = span.StartLinePosition.Line + 1, Column = span.StartLinePosition.Character + 1,
+                Method = method, Pattern = pattern, Kind = kind, Exact = exact,
+                Code = code.Length > 220 ? code.Substring(0, 217) + "..." : code });
+        }
+    }
+
+    static bool CouldBePath(ExpressionSyntax expression)
+    {
+        if (expression.Span.Length > 1024) return false;
+        if (expression is InvocationExpressionSyntax call) return call.Expression.ToString().EndsWith("Combine", StringComparison.Ordinal);
+        if (!(expression is LiteralExpressionSyntax || expression is InterpolatedStringExpressionSyntax ||
+            expression.IsKind(SyntaxKind.AddExpression))) return false;
+        string text = expression.ToString();
+        return text.Contains("/") || text.Contains("\\");
+    }
+
+    static ExpressionSyntax Argument(ArgumentListSyntax list, string name, int index)
+    {
+        var named = list.Arguments.FirstOrDefault(a => a.NameColon?.Name.Identifier.ValueText == name);
+        if (named != null) return named.Expression;
+        if (index >= list.Arguments.Count || list.Arguments[index].NameColon != null) return null;
+        return list.Arguments[index].Expression;
+    }
+
+    static string Pattern(SemanticModel model, ExpressionSyntax expression, int depth)
+    {
+        if (depth >= 12) return Hole;
+        var constant = model.GetConstantValue(expression);
+        if (constant.HasValue && constant.Value is string text) return text;
+        string Read(ExpressionSyntax child) => Pattern(model, child, depth + 1);
+        if (expression is ParenthesizedExpressionSyntax parens) return Read(parens.Expression);
+        if (expression is BinaryExpressionSyntax plus && plus.IsKind(SyntaxKind.AddExpression))
+            return Read(plus.Left) + Read(plus.Right);
+        if (expression is InterpolatedStringExpressionSyntax format)
+            return string.Concat(format.Contents.Select(c => c is InterpolatedStringTextSyntax part ? part.TextToken.ValueText :
+                c is InterpolationSyntax hole && hole.FormatClause == null && hole.AlignmentClause == null ? Read(hole.Expression) : Hole));
+        if (expression is InvocationExpressionSyntax call && model.GetSymbolInfo(call).Symbol is IMethodSymbol method &&
+            method.Name == "Combine" && method.ContainingType.ToDisplayString() == "System.IO.Path")
+            return string.Join("/", call.ArgumentList.Arguments.Select(a => Read(a.Expression).TrimEnd('/', '\\')));
+        if (expression is IdentifierNameSyntax && model.GetSymbolInfo(expression).Symbol is ILocalSymbol local &&
+            local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax variable &&
+            variable.Initializer != null && variable.SyntaxTree == expression.SyntaxTree && variable.Span.End <= expression.SpanStart)
+            return Read(variable.Initializer.Value);
+        return Hole;
+    }
+}

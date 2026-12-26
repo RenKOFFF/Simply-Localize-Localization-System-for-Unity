@@ -1,0 +1,75 @@
+// Compiled in Library with the current Unity editor's own compiler, outside the game's assemblies.
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Text;
+using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+static class SetCallAnalysis
+{
+    static void Main(string[] args)
+    {
+        var results = new List<object>();
+        using var input = JsonDocument.Parse(File.ReadAllText(args[0]));
+        var root = input.RootElement;
+        bool paths = !root.TryGetProperty("destination", out var destination);
+        string set = paths ? null : destination.GetString();
+        var sources = root.GetProperty("sources").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString());
+        string[] List(JsonElement e, string key) => e.GetProperty(key).EnumerateArray().Select(v => v.GetString()).ToArray();
+        var keys = paths ? null : new HashSet<string>(List(root, "keys"));
+        var references = new Dictionary<string, MetadataReference>();
+        foreach (var group in root.GetProperty("assemblies").EnumerateArray())
+        {
+            var options = new CSharpParseOptions(preprocessorSymbols: List(group, "defines"));
+            var trees = List(group, "files").Select(file => CSharpSyntaxTree.ParseText(
+                sources[file], options, file)).ToArray();
+            var deps = new List<MetadataReference>();
+            foreach (var path in List(group, "references").Distinct())
+            {
+                if (!File.Exists(path)) continue;
+                if (!references.TryGetValue(path, out var reference))
+                    references[path] = reference = MetadataReference.CreateFromFile(Path.GetFullPath(path));
+                deps.Add(reference);
+            }
+            var compilation = CSharpCompilation.Create("Review", trees, deps, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            foreach (var tree in trees)
+            {
+                var model = compilation.GetSemanticModel(tree);
+                if (paths)
+                {
+                    ResourcePathAnalysis.Scan(model, results);
+                    continue;
+                }
+                foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (!(call.Expression is MemberAccessExpressionSyntax access)) continue;
+                    string method = access.Name.Identifier.ValueText;
+                    if (method != "Get" && method != "HasKey") continue;
+                    var first = call.ArgumentList.Arguments.FirstOrDefault();
+                    if (first == null || !(first.Expression is LiteralExpressionSyntax literal) ||
+                        !literal.IsKind(SyntaxKind.StringLiteralExpression) || !keys.Contains(literal.Token.ValueText)) continue;
+                    var symbol = model.GetSymbolInfo(call).Symbol as IMethodSymbol;
+                    if (symbol == null || !symbol.IsStatic || symbol.ContainingType.ToDisplayString() != "SimplyLocalize.Localization" ||
+                        symbol.ContainingAssembly.Name != "SimplyLocalize" || symbol.Parameters[0].Name != "key" ||
+                        (first.NameColon != null && first.NameColon.Name.Identifier.Text != "key") ||
+                        model.GetDiagnostics(call.Span).Any(d => d.Severity == DiagnosticSeverity.Error)) continue;
+                    var newName = method == "Get" ? "GetFromSet" : "HasKeyInSet";
+                    var after = call.ToString().Insert(call.ArgumentList.OpenParenToken.Span.End - call.SpanStart, "\"" + set + "\", ")
+                        .Remove(access.Name.SpanStart - call.SpanStart, access.Name.Span.Length)
+                        .Insert(access.Name.SpanStart - call.SpanStart, newName);
+                    var replacement = SyntaxFactory.ParseExpression(after);
+                    var target = model.GetSpeculativeSymbolInfo(call.SpanStart, replacement, SpeculativeBindingOption.BindAsExpression).Symbol as IMethodSymbol;
+                    if (target == null || !SymbolEqualityComparer.Default.Equals(symbol.ContainingType, target.ContainingType)
+                        || !target.Parameters.Skip(1).Select(p => p.Type).SequenceEqual(symbol.Parameters.Select(p => p.Type), SymbolEqualityComparer.Default)) continue;
+                    results.Add(new { file = tree.FilePath, key = literal.Token.ValueText, line = call.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
+                        start = call.SpanStart, before = call.ToString(), after });
+                }
+            }
+        }
+        File.WriteAllText(args[1], JsonSerializer.Serialize(results), new UTF8Encoding(false));
+    }
+}

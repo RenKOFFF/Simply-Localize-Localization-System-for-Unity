@@ -24,6 +24,10 @@ namespace SimplyLocalize.Components
         private LocalizedText _localizedText;
         private LocalizationSourceLease appearanceOwner;
 
+        // When merged, LocalizedText already reapplies this override as part of its own refresh.
+        internal override bool ObserveSetChanges => false;
+        internal override bool NeedsChannelRefresh => _standalone;
+
         public IReadOnlyList<OverrideEntry> Entries => _entries;
 
         /// <summary>True if this component targets a TMP_Text. False for legacy Text.</summary>
@@ -45,7 +49,7 @@ namespace SimplyLocalize.Components
                 else if (_legacyText != null) _applier.CacheOriginals(_legacyText);
             }
             base.OnEnable();
-            if (!_standalone) RefreshOwner();
+            if (!_standalone && !IsReady) RefreshOwner();
         }
 
         protected override void OnDisable()

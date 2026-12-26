@@ -45,7 +45,12 @@ namespace SimplyLocalize.Tests
                     typeof(DiagnosticsTab).GetField("snapshot", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(tab, snapshot);
                     typeof(DiagnosticsTab).GetMethod("RenderResources", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tab, null);
                 }
+                Show();
+                Assert.That(root.Q("resourceWorkspace").style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(root.Q("resourceSummary").style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 Show(Row(1, "Intro"), Row(2, "Radio"));
+                Assert.That(root.Q("resourceWorkspace").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+                Assert.That(root.Q("resourceSummary").style.display.value, Is.EqualTo(DisplayStyle.None));
                 var list = root.Q<ListView>("diagnosticResourceList"); list.SetSelection(1);
                 Show(Row(2, "Radio updated"), Row(1, "Intro"));
                 Assert.That(((LocalizationResourceInfo)list.selectedItem).InstanceId, Is.EqualTo(2));

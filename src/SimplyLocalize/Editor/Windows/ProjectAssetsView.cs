@@ -31,9 +31,10 @@ namespace SimplyLocalize.Editor.Windows
         internal string TablePath { get => library.Scope?.Path; set => library.Pick(library.Library?.Scopes.FirstOrDefault(scope => scope.Path == value)); }
         internal string SearchQuery { get => browser.Query; set => browser.Query = value; }
         private readonly List<Action> previews = new();
-        private ScrollView details;
+        private EntryEditorPane pane;
+        private ScrollView details => pane.Details;
         private HelpBox message;
-        private Button save;
+        private VisualElement previewLayout;
         private string selected, pendingKey, editError;
         private Type previewType = typeof(Object);
         private bool disposed;
@@ -91,7 +92,9 @@ namespace SimplyLocalize.Editor.Windows
             var toolbar = new Toolbar();
             toolbar.Add(library);
             toolbar.Add(new VisualElement { style = { flexGrow = 1 } });
-            AddPreviewLayoutButtons(toolbar);
+            previewLayout = new VisualElement { style = { flexDirection = FlexDirection.Row, display = DisplayStyle.None, flexShrink = 0 } };
+            toolbar.Add(previewLayout);
+            AddPreviewLayoutButtons(previewLayout);
             toolbar.Add(new ToolbarButton(() => { if (CanLeave()) Reload(); }) { text = "Reload from disk" });
             Add(toolbar);
             message = new HelpBox("", HelpBoxMessageType.Error) { name = "assetMessage" };
@@ -101,7 +104,7 @@ namespace SimplyLocalize.Editor.Windows
             var split = new TwoPaneSplitView(0, 285, TwoPaneSplitViewOrientation.Horizontal);
             split.style.flexGrow = 1; split.style.minHeight = 0; Add(split);
             var left = new VisualElement { style = { minWidth = 180 } };
-            listHeading = LanguagePickerStyle.Heading("Keys"); left.Add(listHeading);
+            listHeading = LocalizationEditorStyle.Heading("Keys"); left.Add(listHeading);
             browser = new EntrySearchView(config, channelId, LocalizationEntryKind.Asset, null,
                 (_, id, __) => { if (id != selected && CanLeave()) SelectEntry(id); else browser.Select(selected); },
                 setId, library: library, assetData: () => data);
@@ -118,13 +121,12 @@ namespace SimplyLocalize.Editor.Windows
             library.CanChange = CanLeave;
             library.Changed += ChangeScope;
             left.Add(browser);
-            var key = new TextField { name = "newAssetKey" }; left.Add(key);
-            left.Add(new Button(() => AddEntry(key.value)) { text = "Add key", name = "addAssetKey" }); split.Add(left);
-            details = new ScrollView { name = "assetDetails", style = { flexGrow = 1, minWidth = 280, paddingLeft = 16, paddingRight = 16, paddingTop = 12 } };
-            split.Add(details);
+            split.Add(left);
+            pane = new EntryEditorPane(LocalizationEntryKind.Asset, () => SaveChanges(), () => Reload(true), left, AddEntry);
+            split.Add(pane);
         }
 
-        private void AddPreviewLayoutButtons(Toolbar toolbar)
+        private void AddPreviewLayoutButtons(VisualElement toolbar)
         {
             toolbar.Add(new Label("Preview") { name = "assetPreviewLabel" });
             var below = MakeButton("assetPreviewBelow", "Below", "Show previews below the object fields");
@@ -221,6 +223,7 @@ namespace SimplyLocalize.Editor.Windows
         private void BuildDetails()
         {
             details.Clear(); previews.Clear();
+            previewLayout.style.display = DisplayStyle.Flex;
             var key = new TextField("Key") { name = "assetKey", value = pendingKey }; key.SetEnabled(edit != null);
             key.RegisterValueChangedCallback(e => { if (edit == null) return; pendingKey = e.newValue; UpdateSave(); });
             LocalizationCodeSearchView.AddKeyRow(details, key, config, selected, data.Entries[selected]);
@@ -230,10 +233,9 @@ namespace SimplyLocalize.Editor.Windows
             var type = new DropdownField("Preview as", types.Select(t => t.Name).ToList(), previewType.Name) { name = "assetPreviewType" };
             type.RegisterValueChangedCallback(e => { previewType = types.Single(t => t.Name == e.newValue); foreach (var refresh in previews) refresh(); }); sources.Add(type);
             foreach (string code in data.Languages) AddLanguage(code, sources);
+            sources.style.marginTop = 8;
             details.Add(sources);
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 12 } };
-            save = new Button(() => SaveChanges()) { text = "Save entry", name = "saveAsset" }; LanguagePickerStyle.Primary(save); actions.Add(save);
-            actions.Add(new Button(() => Reload(true)) { text = "Discard", name = "discardAsset" }); details.Add(actions); UpdateSave();
+            UpdateSave();
             var management = new Foldout { text = "Move or remove entry", name = "manageAsset", value = false }; management.SetEnabled(edit != null);
             management.Add(new ProjectEntryMovePicker(config, setId, LocalizationSourceKind.AssetTable, "Asset", (target, addresses) => MoveEntry(target, addresses)));
             management.Add(new Button(() =>
@@ -244,13 +246,14 @@ namespace SimplyLocalize.Editor.Windows
         private void AddLanguage(string code, Foldout sourcesPanel)
         {
             var row = new VisualElement();
+            LocalizationEditorStyle.CompactCard(row);
             row.AddToClassList("asset-language-row");
             var card = new VisualElement();
             card.AddToClassList("asset-assignment");
             row.Add(card);
             var sourceDetails = new VisualElement();
-            sourceDetails.Add(LanguagePickerStyle.Heading(code)); sourcesPanel.Add(sourceDetails);
-            card.Add(LanguagePickerStyle.Heading(config.Languages.Single(l => l.Code == code).DisplayName + " · " + code));
+            sourceDetails.Add(LocalizationEditorStyle.Heading(code)); sourcesPanel.Add(sourceDetails);
+            card.Add(LocalizationEditorStyle.Heading(config.Languages.Single(l => l.Code == code).DisplayName + " · " + code));
             bool exists = data.TryGetDirect(selected, code, out var direct);
             var field = new ObjectField() { name = "asset_" + code, objectType = typeof(Object), allowSceneObjects = false,
                 value = removed.Contains(code) ? null : values.TryGetValue(code, out var pending) ? pending : direct?.Asset }; field.SetEnabled(edit != null);
@@ -394,20 +397,27 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void ShowEmpty()
         {
-            details.Clear(); details.Add(new Label("Select an asset key, or add a new key."));
+            details.Clear();
             var extras = data.Languages.SelectMany(data.GetUnregistered)
                 .Where(cell => library.Scope == null || library.Scope.Tables.Contains(library.Library.Owner(setId, cell.Language, cell.Source)))
                 .GroupBy(c => c.Key).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
-            if (extras.Length == 0) return;
+            if (extras.Length == 0) { pane.ShowPrompt(browser.FirstInScope == null); return; }
             details.Add(new HelpBox("These source keys are not registered in this set. Runtime ignores them until registered.", HelpBoxMessageType.Info));
             var unregistered = new ListView(extras, 28, () => new Button(), (element, index) =>
             { string key = extras[index].Key; var button = (Button)element; button.text = "Register " + key; button.clickable = new Clickable(() => AddEntry(key)); }) { name = "unregisteredAssets" };
             unregistered.style.height = 200; details.Add(unregistered);
         }
-        private void UpdateSave() { save?.SetEnabled(HasPendingChanges); DraftChanged?.Invoke(); }
+        private void UpdateSave() { pane.SetActions(edit != null, HasPendingChanges); DraftChanged?.Invoke(); }
         private void ShowError(string error) { message.text = error ?? ""; message.style.display = string.IsNullOrEmpty(error) ? DisplayStyle.None : DisplayStyle.Flex; }
         private void OnHistory() { if (HasPendingChanges) ShowError("History changed. Discard and reload before saving."); else Reload(); }
-        private void CloseEdit() { edit?.Dispose(); edit = null; values.Clear(); removed.Clear(); destinations.Clear(); previews.Clear(); editError = null; restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null; }
+        private void CloseEdit()
+        {
+            if (!disposed) pane.RestoreSidebar();
+            pane.SetActions(false, false);
+            previewLayout.style.display = DisplayStyle.None;
+            edit?.Dispose(); edit = null; values.Clear(); removed.Clear(); destinations.Clear(); previews.Clear();
+            editError = null; restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null;
+        }
         public void Dispose() { if (disposed) return; disposed = true; LocalizationProjectUndo.Changed -= OnHistory; CloseEdit(); }
     }
 }

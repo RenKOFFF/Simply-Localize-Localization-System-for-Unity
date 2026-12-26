@@ -39,8 +39,13 @@ namespace SimplyLocalize.Editor.Windows
             Func<string, Stopwatch, CancellationToken, Task<string>> read = null)
         {
             this.config = config; this.channel = channel; this.read = read ?? PlayerSheetDownload.Fetch;
-            LanguagePickerStyle.Card(this);
-            Add(LanguagePickerStyle.Heading("Release worksheet")); Add(releaseLink);
+            LocalizationEditorStyle.Card(this);
+            var heading = Actions(this);
+            heading.style.marginBottom = 8;
+            var title = LocalizationEditorStyle.Heading("Release worksheet");
+            title.style.flexGrow = 1;
+            heading.Add(title);
+            Add(releaseLink);
             url.tooltip = "Paste a tab link, published CSV, short link, or file ID with #gid.";
 
             Add(publishingOptions); publishingOptions.Add(publisherLink);
@@ -52,9 +57,9 @@ namespace SimplyLocalize.Editor.Windows
             });
 
             var links = Actions(this);
-            applyLink = Action(links, "Apply link", CheckAccess); applyLink.name = "playerSheetCheck";
+            applyLink = Action(releaseLink, "Apply link", CheckAccess); applyLink.name = "playerSheetCheck";
             publish = Action(links, "Publish…", () => Preview(Session, pending.Token)); publish.name = "sheetsPublish";
-            LanguagePickerStyle.Primary(publish);
+            LocalizationEditorStyle.Primary(publish);
             configurePublishing = Action(links, "Enable publishing…", () => {
                 editingPublisher = true; publisherLink.ShowSaved(CurrentPublisher()?.Url);
                 Buttons(); writeUrl.Focus(); return Task.CompletedTask;
@@ -64,11 +69,11 @@ namespace SimplyLocalize.Editor.Windows
                 BindForPublishing(new GoogleWorksheet(CanonicalInput())); return Task.CompletedTask;
             });
             publishOnly.tooltip = "Use this editable worksheet without a download source until game access is verified.";
-            open = Action(links, "Open", () => {
+            open = Action(heading, "Open", () => {
                 Application.OpenURL(DocumentLink() ?? CanonicalInput()); return Task.CompletedTask;
             });
             var more = new ToolbarMenu { text = "More", name = "releaseActions" };
-            links.Add(more);
+            heading.Add(more);
             more.menu.AppendAction("Use working worksheet", _ => { url.value = WorksheetAddress.Parse(working.Target.Url).Compact; },
                 _ => MenuStatus(working?.Target != null));
             more.menu.AppendAction("Create release file…", async _ => await Run(async () => {
@@ -87,7 +92,7 @@ namespace SimplyLocalize.Editor.Windows
             Add(sharing); Add(status); Add(review);
             url.RegisterValueChangedCallback(_ => {
                 ClearReview(); ClosePublishingOptions(); allowPublishOnly = false;
-                status.text = string.IsNullOrWhiteSpace(url.value) ? "" : "Apply this link to check game access."; Buttons();
+                status.text = LinkHint(); Buttons();
             });
             writeUrl.RegisterValueChangedCallback(_ => { ClearReview(); Buttons(); });
             RegisterCallback<AttachToPanelEvent>(_ => { Undo.undoRedoPerformed += Refresh; Refresh(); });
@@ -101,7 +106,7 @@ namespace SimplyLocalize.Editor.Windows
 
         private static VisualElement Actions(VisualElement parent)
         {
-            var row = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            var row = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, alignItems = Align.Center } };
             parent.Add(row); return row;
         }
 
@@ -176,9 +181,13 @@ namespace SimplyLocalize.Editor.Windows
             releaseLink.ShowSaved(value);
         }
 
+        private string LinkHint() => string.IsNullOrWhiteSpace(url.value)
+            ? "Optional. Use a public tab or published CSV for in-game updates."
+            : "Apply the link to check access without signing in.";
+
         private string LinkStatus()
         {
-            if (saved == null) return release?.Target == null ? "" : "Publishing connected. Apply the link to check game access.";
+            if (saved == null) return release?.Target == null ? LinkHint() : "Publishing connected. Apply the link to check game access.";
             return config.SheetUpdates == SheetUpdateMode.Off ? "Game link saved. Updates are off."
                 : config.SheetUpdates == SheetUpdateMode.Background ? "Game link saved. Updates apply on the next launch."
                 : "Game link saved. Updates are checked at every launch.";
@@ -246,8 +255,8 @@ namespace SimplyLocalize.Editor.Windows
             bool connected = target != null;
             var candidate = !csv && input != null ? new GoogleWorksheet(input) : target;
             bool direct = candidate != null && candidate.Url == working?.Target?.Url;
-            open.SetEnabled(DocumentLink() != null || input != null);
-            applyLink.text = input != null && input == saved?.Url && !editingPublisher ? "Check access" : "Apply link";
+            open.style.display = DocumentLink() != null || input != null ? DisplayStyle.Flex : DisplayStyle.None;
+            applyLink.text = editingPublisher ? "Apply links" : input != null && input == saved?.Url ? "Check access" : "Apply link";
             applyLink.SetEnabled(!string.IsNullOrWhiteSpace(url.value) && (!editingPublisher || !string.IsNullOrWhiteSpace(writeUrl.value)));
             configurePublishing.style.display = csv && !editingPublisher ? DisplayStyle.Flex : DisplayStyle.None;
             disconnectPublishing.style.display = connected ? DisplayStyle.Flex : DisplayStyle.None;

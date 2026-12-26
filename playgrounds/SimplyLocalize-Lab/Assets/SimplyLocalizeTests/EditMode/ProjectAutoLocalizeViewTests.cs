@@ -8,6 +8,7 @@ using SimplyLocalize.Editor;
 using SimplyLocalize.Editor.Data;
 using SimplyLocalize.Editor.Windows;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.UIElements;
@@ -45,6 +46,18 @@ namespace SimplyLocalize.Tests
         }
         private T Field<T>(string name) where T : VisualElement => host.rootVisualElement.Q<T>(name);
         private void Click(string name) { var button = Field<UnityEngine.UIElements.Button>(name); using var submit = NavigationSubmitEvent.GetPooled(); submit.target = button; button.SendEvent(submit); }
+        [Test] public void ScanContextUsesTheSelectedSetAndChannelLanguage()
+        {
+            config.AddLanguage("pl", "Polski");
+            var channel = config.AddChannel("Subtitles", new[] { "pl" });
+            channel.IncludeSet(config.Sets[0].Id);
+            var set = config.AddSet("Chapter");
+            channel.IncludeSet(set.Id);
+            using var page = new ProjectAutoLocalizeView(config, channel.Id, set.Id);
+            var context = page.Q<Label>("autoContext");
+            Assert.That(context.text, Does.Contain("Polski").And.Contain("(pl)").And.Contain("Chapter"));
+            Assert.IsFalse(context.enableRichText);
+        }
         [Test] public void ScanReviewAppearsOnlyForResultsAndOpeningFiltersKeepsThem()
         {
             var review = Field<VisualElement>("autoReview");
@@ -53,15 +66,34 @@ namespace SimplyLocalize.Tests
             Assert.That(Field<Label>("autoSummary").text, Does.Contain("No matching"));
             Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.None));
             Assert.That(view.Scan(new[] { label }), Is.True);
+            var heading = review.Q<Label>("autoReviewTitle");
+            Assert.That(heading.text, Is.EqualTo("Review keys"));
+            Assert.That(Field<VisualElement>("autoSelection").style.display.value, Is.EqualTo(DisplayStyle.Flex));
             Field<Foldout>("autoFilters").value = true;
             Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.Flex));
             Assert.That(view.Candidates.Count, Is.EqualTo(1));
             Assert.That(Field<TextField>("autoDetail").value, Does.Contain(view.Candidates[0].Text));
             Assert.That(Field<VisualElement>("autoApply").style.display.value, Is.EqualTo(DisplayStyle.None));
             Assert.That(view.PreviewChanges(), Is.True);
+            Assert.That(heading.text, Is.EqualTo("Preview changes"));
+            Assert.That(Field<VisualElement>("autoSelection").style.display.value, Is.EqualTo(DisplayStyle.None));
             Assert.That(Field<VisualElement>("autoApply").style.display.value, Is.EqualTo(DisplayStyle.Flex));
             view.CancelPreview();
+            Assert.That(heading.text, Is.EqualTo("Review keys"));
             Assert.That(Field<VisualElement>("autoPreview").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+        }
+        [Test] public void PrefabAssetWarningFollowsTheSelectionAndRestoredState()
+        {
+            var mode = Field<EnumField>("autoPrefabs");
+            var warning = Field<HelpBox>("autoPrefabWarning");
+            Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.None));
+            mode.value = AutoLocalizePrefabMode.PrefabAssets;
+            Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            var saved = view.CaptureState();
+            mode.value = AutoLocalizePrefabMode.InstanceOverrides;
+            Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.None));
+            view.RestoreState(saved);
+            Assert.That(warning.style.display.value, Is.EqualTo(DisplayStyle.Flex));
         }
         [Test] public void ScanPreviewAndApplyButtonsBindByIdentityAndUndoTogether()
         {

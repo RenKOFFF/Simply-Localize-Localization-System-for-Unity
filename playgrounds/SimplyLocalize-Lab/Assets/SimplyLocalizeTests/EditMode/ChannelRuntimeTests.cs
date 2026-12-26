@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using SimplyLocalize.Editor.Data;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -209,10 +210,193 @@ namespace SimplyLocalize.Tests
             }
             Assert.That(provider.Loads.Count, Is.EqualTo(loads));
         }
+        [Test] public void PublicRequestsFreezeEvenReadOnlyViewsOfMutableKeys()
+        {
+            var source = new LocalizationSourceReference("tables", "text", LocalizationSourceKind.TextTable);
+            var keys = new List<string> { "b", "A", "b", "a" };
+            var request = new LocalizationSourceRequest(source, "en", keys.AsReadOnly());
+            keys.Clear();
+            Assert.That(request.RequestedKeys, Is.EqualTo(new[] { "b", "A", "a" }));
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)request.RequestedKeys)[0] = "changed");
+            Assert.Throws<ArgumentException>(() => new LocalizationSourceRequest(source, "en", new[] { "a", "" }));
+            Assert.That(new LocalizationSourceRequest(source, "en").RequestedKeys, Is.Null);
+            Assert.That(new LocalizationSourceRequest(source, "en", keys).RequestedKeys, Is.Empty);
+        }
+
+        [UnityTest] public IEnumerator RequestsReuseKeysByKindAcrossTablesFallbacksAndReloads()
+        {
+            config = LocalizationProjectConfig.Create(new[] { "en", "ru" });
+            var set = config.Sets[0];
+            var title = set.AddEntry("title");
+            set.AddEntry("icon", LocalizationEntryKind.Asset);
+            set.AddEntry("caption");
+            var tables = new TableProbe();
+            foreach (string language in new[] { "ru", "en" })
+            {
+                set.SetSources(language,
+                    new LocalizationSourceReference("tables", language + "/title", LocalizationSourceKind.TextTable),
+                    new LocalizationSourceReference("tables", language + "/caption", LocalizationSourceKind.TextTable),
+                    new LocalizationSourceReference("tables", language + "/icon", LocalizationSourceKind.AssetTable));
+                tables.Data.Add(language + "/title", LocalizationSourceData.FromText(new Dictionary<string, string>
+                    { ["title"] = language, ["icon"] = "wrong kind", ["extra"] = "unknown" }));
+                tables.Data.Add(language + "/caption", LocalizationSourceData.FromText(new Dictionary<string, string>
+                    { ["caption"] = language == "en" ? "English" : "" }));
+                tables.Data.Add(language + "/icon", LocalizationSourceData.FromAssets(new Dictionary<string, UnityEngine.Object>
+                    { ["icon"] = language == "en" ? config : null, ["title"] = config }));
+            }
+            var runtime = CreateTableRuntime(tables);
+            set.RenameEntry(title.Id, "unpublished");
+            yield return Done(runtime.InitializeAsync("ru"));
+            yield return Done(runtime.ReloadAsync());
+            Assert.That(tables.Requests, Has.Count.EqualTo(12));
+            var text = tables.Requests[0].RequestedKeys;
+            var assets = tables.Requests[2].RequestedKeys;
+            Assert.That(text, Is.EqualTo(new[] { "title", "caption" }));
+            Assert.That(assets, Is.EqualTo(new[] { "icon" }));
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)text).Clear());
+            foreach (var request in tables.Requests)
+                Assert.That(request.RequestedKeys, Is.SameAs(request.Source.Kind == LocalizationSourceKind.TextTable ? text : assets));
+            Assert.That(runtime.Get("title"), Is.EqualTo("ru"));
+            Assert.That(runtime.Get("caption"), Is.EqualTo("English"));
+            Assert.That(runtime.GetChannel().TryGetText("icon", out _), Is.False);
+            Assert.That(runtime.GetChannel().TryGetText("extra", out _), Is.False);
+            Assert.That(runtime.GetChannel().TryGetAsset("title", out _), Is.False);
+            Assert.That(runtime.GetAsset<LocalizationProjectConfig>("icon"), Is.SameAs(config));
+
+            var before = runtime.GetChannel();
+            tables.Data["ru/caption"] = tables.Data["ru/title"];
+            var failed = runtime.ReloadAsync();
+            yield return Done(failed, false);
+            Assert.That(failed.Exception.ToString(), Does.Contain("Multiple sources"));
+            Assert.That(runtime.GetChannel(), Is.SameAs(before));
+        }
+
+        [Test, Category("Performance")]
+        public void MeasureMultiTableSetPreparation()
+        {
+            const int keyCount = 10000, tableCount = 4;
+            config = LocalizationProjectConfig.Create(new[] { "en", "ru" });
+            var set = config.Sets[0];
+            var tables = new TableProbe();
+            set.AddEntries(Enumerable.Range(0, keyCount).Select(i => new LocalizationEntryDefinition("key" + i, LocalizationEntryKind.Text)));
+            foreach (string language in new[] { "ru", "en" })
+            {
+                var sources = new LocalizationSourceReference[tableCount];
+                for (int table = 0; table < tableCount; table++)
+                {
+                    string address = language + "/" + table;
+                    sources[table] = new LocalizationSourceReference("tables", address, LocalizationSourceKind.TextTable);
+                    var entries = new Dictionary<string, string>();
+                    for (int i = table; i < keyCount; i += tableCount)
+                        if (language == "en" || i < keyCount / 2) entries.Add("key" + i, language + i);
+                    tables.Data.Add(address, LocalizationSourceData.FromText(entries));
+                }
+                set.SetSources(language, sources);
+            }
+
+            var runtime = CreateTableRuntime(tables);
+            // Prebuilt data and synchronous provider isolate the channel work from JSON parsing and disk I/O.
+            Assert.That(runtime.InitializeAsync("ru").IsCompletedSuccessfully, Is.True);
+            Assert.That(runtime.ReloadAsync().IsCompletedSuccessfully, Is.True);
+            var timer = new System.Diagnostics.Stopwatch();
+            for (int sample = 0; sample < 7; sample++)
+            {
+                tables.Requests.Clear();
+                timer.Restart();
+                var reload = runtime.ReloadAsync();
+                timer.Stop();
+                Assert.That(reload.IsCompletedSuccessfully, Is.True, reload.Exception?.ToString());
+                Assert.That(tables.Requests.Count, Is.EqualTo(2 * tableCount));
+                Assert.That(tables.Requests.All(request => request.RequestedKeys.Count == keyCount), Is.True);
+                Assert.That(runtime.Get("key4999"), Is.EqualTo("ru4999"));
+                Assert.That(runtime.Get("key5000"), Is.EqualTo("en5000"));
+                TestContext.WriteLine(FormattableString.Invariant($"Reload(10000 keys, 4 ru + 4 en) {timer.Elapsed.TotalMilliseconds:F3} ms, {tables.Requests.Count} requests"));
+            }
+        }
+
+        private LocalizationRuntime CreateTableRuntime(TableProbe tables)
+        {
+            var registry = new LocalizationSourceRegistry(false);
+            registry.Register("tables", tables);
+            var runtime = new LocalizationRuntime(config, registry);
+            runtimes.Add(runtime);
+            return runtime;
+        }
+
+        private sealed class TableProbe : ILocalizationSourceProvider
+        {
+            internal readonly Dictionary<string, LocalizationSourceData> Data = new();
+            internal readonly List<LocalizationSourceRequest> Requests = new();
+            public LocalizationProviderCapabilities GetCapabilities(LocalizationSourceKind kind) => new(LocalizationLoadUnit.Table, false, false);
+            public Task<LocalizationSourceLease> LoadAsync(LocalizationSourceRequest request, CancellationToken token)
+            {
+                Requests.Add(request);
+                return Task.FromResult(new LocalizationSourceLease(Data[request.Source.Address]));
+            }
+        }
+
         private string AddOptionalSet()
         {
             var set = config.AddSet("Optional"); set.AddEntry("key"); AddSources(set, "optional"); config.MainChannel.IncludeSet(set.Id); return set.Id;
         }
+        [UnityTest] public IEnumerator DiagnosticsReadsOnlyCommittedStateAndDoesNotActivateASet()
+        {
+            Create();
+            string otherId = AddOptionalSet();
+            var other = config.Sets.Single(s => s.Id == otherId).Entries.Single();
+            var entry = config.Sets[0].Entries.Single(e => e.Key == "fallback");
+            var runtime = CreateRuntime();
+            yield return Done(runtime.InitializeAsync("ru"));
+            int owners = provider.Active, loads = provider.Loads.Count;
+            var result = EntryDiagnostics.Live(runtime, config.MainChannelId, mainSet, entry);
+            Assert.AreEqual("ru", result.Requested);
+            Assert.IsTrue(result.Fallback);
+            Assert.AreEqual("probe", result.Winner.Provider);
+            Assert.AreEqual("main/en", result.Winner.Address);
+            Assert.AreEqual(EntryDiagnostics.State.Missing, result.Steps.First().Status);
+            StringAssert.Contains("AcquireSetAsync", EntryDiagnostics.Live(runtime, config.MainChannelId, otherId, other).Problem);
+            Assert.AreEqual(owners, provider.Active);
+            Assert.AreEqual(loads, provider.Loads.Count);
+            var acquire = runtime.AcquireSetAsync(null, otherId);
+            yield return Done(acquire);
+            registrations.Add(acquire.Result);
+            Assert.AreEqual("optional/ru", EntryDiagnostics.Live(runtime, config.MainChannelId, otherId, other).Winner.Address);
+            Assert.AreEqual("main/en", EntryDiagnostics.Live(runtime, config.MainChannelId, mainSet, entry).Winner.Address);
+            yield return Done(acquire.Result.ReleaseAsync());
+            provider.Failure = "main/fr";
+            yield return Done(runtime.SwitchLanguageAsync("fr"), false);
+            result = EntryDiagnostics.Live(runtime, config.MainChannelId, mainSet, entry);
+            StringAssert.Contains("injected source failure", result.PreviousFailure);
+            StringAssert.Contains("probe:main/fr", result.PreviousFailure);
+            Assert.AreEqual("ru", result.Requested);
+            Assert.AreEqual("en", result.Winner.Language);
+            config.Sets[0].RenameEntry(entry.Id, "unpublished");
+            StringAssert.Contains("different", EntryDiagnostics.Live(runtime, config.MainChannelId, mainSet, entry).Problem);
+        }
+
+        [UnityTest] public IEnumerator DiagnosticsUsesTheSameTypedAssetFallbackAsTheRuntime()
+        {
+            config = LocalizationProjectConfig.Create(new[] { "en", "ru" });
+            var set = config.Sets[0];
+            var entry = set.AddEntry("icon", LocalizationEntryKind.Asset);
+            var tables = new TableProbe();
+            foreach (string language in new[] { "ru", "en" })
+            {
+                set.SetSources(language, new LocalizationSourceReference("tables", language, LocalizationSourceKind.AssetTable));
+                tables.Data.Add(language, LocalizationSourceData.FromAssets(new Dictionary<string, UnityEngine.Object>
+                    { ["icon"] = language == "en" ? (UnityEngine.Object)config : Texture2D.whiteTexture }));
+            }
+            var runtime = CreateTableRuntime(tables);
+            yield return Done(runtime.InitializeAsync("ru"));
+            var result = EntryDiagnostics.Live(runtime, config.MainChannelId, set.Id, entry, typeof(LocalizationProjectConfig));
+            Assert.AreEqual(EntryDiagnostics.State.WrongType, result.Steps.First().Status);
+            Assert.IsTrue(runtime.GetChannel().TryGetAsset<LocalizationProjectConfig>("icon", out var value));
+            Assert.AreEqual(value.Language, result.Winner.Language);
+            Assert.AreEqual("ru", EntryDiagnostics.Live(runtime, config.MainChannelId, set.Id, entry).Winner.Language);
+            Assert.IsNull(EntryDiagnostics.Live(runtime, config.MainChannelId, set.Id, entry, typeof(Sprite)).Winner);
+            Assert.AreEqual(2, tables.Requests.Count);
+        }
+
         [UnityTest] public IEnumerator OptionalSetsLoadOnAcquireAndLastReleaseRequiresNoIO()
         {
             Create(); string set = AddOptionalSet(); var runtime = CreateRuntime(); yield return Done(runtime.InitializeAsync());
@@ -223,6 +407,23 @@ namespace SimplyLocalize.Tests
             yield return Done(first.Result.ReleaseAsync()); Assert.That(runtime.GetChannel().ActiveSetIds, Does.Contain(set));
             yield return Done(second.Result.ReleaseAsync()); Assert.That(runtime.GetChannel().ActiveSetIds, Does.Not.Contain(set)); Assert.That(provider.Loads.Count, Is.EqualTo(loads));
         }
+        [UnityTest] public IEnumerator OptionalSetChangesReusePreparedTextButLanguageSwitchIsIsolated()
+        {
+            Create(); string optional = AddOptionalSet(); var runtime = CreateRuntime();
+            yield return Done(runtime.InitializeAsync());
+            var original = runtime.GetChannel().Retain(); retained.Add(original);
+            var english = original.Snapshot.Sets[mainSet].Text;
+            var acquire = runtime.AcquireSetAsync(null, optional); yield return Done(acquire); registrations.Add(acquire.Result);
+            Assert.That(runtime.GetChannel().Sets[mainSet].Text, Is.SameAs(english));
+            Assert.That(original.Snapshot.ActiveSetIds, Does.Not.Contain(optional));
+            yield return Done(acquire.Result.ReleaseAsync());
+            Assert.That(runtime.GetChannel().Sets[mainSet].Text, Is.SameAs(english));
+            yield return Done(runtime.SwitchLanguageAsync("ru"));
+            Assert.That(Text(runtime), Is.EqualTo("main/ru"));
+            Assert.That(original.Snapshot.TryGetText("key", out var value), Is.True);
+            Assert.That(value.Text, Is.EqualTo("main/en"));
+        }
+
         [UnityTest] public IEnumerator SetChangesSerializeWithLanguagePreparation()
         {
             Create(); string set = AddOptionalSet(); var runtime = CreateRuntime(); yield return Done(runtime.InitializeAsync());

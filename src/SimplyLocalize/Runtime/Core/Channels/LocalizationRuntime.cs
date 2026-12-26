@@ -14,12 +14,18 @@ namespace SimplyLocalize
     {
         private sealed class Group
         {
-            internal readonly SemaphoreSlim Gate = new(1, 1);
+            internal readonly LocalizationGate Gate = new();
             internal CancellationTokenSource Switch;
             internal string[] Channels;
         }
         private readonly LocalizationRuntimeDefinition definition;
+#if UNITY_EDITOR
+        internal LocalizationRuntimeDefinition DiagnosticDefinition => definition;
+        internal (string Channel, string Set, string Requested, string Message) LastSetFailure { get; private set; }
+#endif
         private readonly PlayerSheetUpdates sheets;
+        private readonly LanguagePackCatalog packs;
+        private readonly Dictionary<string, string> languageNames;
         private LocalizationSourceRegistry sources;
         private CancellationTokenSource sourceChange;
         private readonly LocalizationRuntimeOptions options;
@@ -40,10 +46,21 @@ namespace SimplyLocalize
         public ILocalizationTextFormatter Formatter { get; }
         /// <summary>All participants are committed before any subscriber runs. Subscriber failures do not roll back state.</summary>
         public event Action<LocalizationRuntime, IReadOnlyList<string>> Changed;
+        // A set registration retains all other prepared sets. Their bindings only need a full channel
+        // refresh for new content or when the first/last set brings in or removes shared appearances.
+        internal event Action<LocalizationRuntime, IReadOnlyList<string>> ChannelsRefreshed;
         public event Action<Exception> ObserverError;
         /// <summary>Consumers detach their targets before source ownership is released. Do not start new work here.</summary>
         public event Action<LocalizationRuntime> Releasing;
         public IReadOnlyList<string> GetAvailableLanguages(string channelId = null) => Array.AsReadOnly(Channel(channelId).Languages);
+        public IReadOnlyList<LocalizationLanguagePackInfo> LanguagePacks => packs?.Packs ?? Array.Empty<LocalizationLanguagePackInfo>();
+        public IReadOnlyList<string> LanguagePackMessages => packs?.Messages ?? Array.Empty<string>();
+        public string GetLanguageDisplayName(string language)
+        {
+            EnsureUsable();
+            string code = LocalizationLanguageCode.Normalize(language);
+            return languageNames.TryGetValue(code, out var name) ? name : code;
+        }
 
         public LocalizationRuntime(LocalizationProjectConfig config, LocalizationSourceRegistry providers = null, LocalizationRuntimeOptions options = null,
             ILocalizationTextFormatter formatter = null)
@@ -55,8 +72,10 @@ namespace SimplyLocalize
             definition = new LocalizationRuntimeDefinition(config);
             sources = (providers ?? new LocalizationSourceRegistry()).Copy();
             this.options = (options ?? new LocalizationRuntimeOptions()).Copy();
+            languageNames = config.Languages.ToDictionary(l => l.Code, l => l.DisplayName, StringComparer.Ordinal);
+            if (config.EnableLanguagePacks) packs = new(config, definition.Index, options?.LanguagePackJson);
             if (config.SheetUpdates != SheetUpdateMode.Off && config.PlayerSheets?.Count > 0)
-                sheets = new PlayerSheetUpdates(config, this.options, fetchSheet, sheetCache);
+                sheets = new PlayerSheetUpdates(config, this.options, () => sources, fetchSheet, sheetCache);
             ownsFormatter = formatter == null;
             Formatter = formatter ?? new LocalizationMessageFormatter(this.options.MaxTemplates);
             ChannelIds = Array.AsReadOnly(definition.Channels.Keys.ToArray());
@@ -100,7 +119,9 @@ namespace SimplyLocalize
             EnsureUsable();
             if (IsInitialized) return Task.CompletedTask;
             if (initializing) throw new InvalidOperationException("Initialization is already running. Await its task.");
-            string language = NormalizeSelection(definition.Channels[MainChannelId], mainLanguage);
+            var main = definition.Channels[MainChannelId];
+            string language = packs == null ? NormalizeSelection(main, mainLanguage)
+                : LocalizationLanguageCode.Normalize(mainLanguage ?? main.DefaultLanguage);
             initializing = true;
             return RunTracked(async () =>
             {
@@ -109,6 +130,16 @@ namespace SimplyLocalize
                 Exception failure = null;
                 try
                 {
+                    if (packs != null)
+                    {
+                        await packs.LoadAsync(main, languageNames, linked.Token);
+                        Check(linked.Token);
+                        if (!main.Languages.Contains(language))
+                        {
+                            packs.Warn("Language " + language + " is unavailable. Using " + main.DefaultLanguage + ".");
+                            language = main.DefaultLanguage;
+                        }
+                    }
                     if (sheets != null) await sheets.Prepare((channel, set) => active[channel].ContainsKey(set), linked.Token);
                     foreach (var channel in definition.Channels.Values)
                     {
@@ -223,7 +254,7 @@ namespace SimplyLocalize
             {
                 setId ??= channel.DefaultSetId;
                 if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(setId) || !channel.SetIds.Contains(setId)
-                    || !definition.Sets[setId].Keys.TryGetValue(key, out var registered) || registered != kind) return null;
+                    || !definition.Sets[setId].HasEntry(key, kind)) return null;
             }
             return channel.StartupSetIds.Contains(setId) ? null : setId;
         }
@@ -249,7 +280,7 @@ namespace SimplyLocalize
                         catch { await candidate.ReleaseOwner(); throw; }
                         active[channel.Id].Add(setId, 1); current[channel.Id] = new(candidate);
                         sheets?.StartRefresh(lifetime.Token);
-                        Notify(Array.AsReadOnly(new[] { channel.Id })); await ReleaseAfterCommit(new[] { before });
+                        NotifySet(channel.Id, before.Snapshot); await ReleaseAfterCommit(new[] { before });
                     }
                     result = new LocalizationSetLease(() => ReleaseSet(channel.Id, setId));
                 }
@@ -276,7 +307,7 @@ namespace SimplyLocalize
                     var retained = state.Sets.Where(p => p.Key != setId).ToDictionary(p => p.Key, p => p.Value.Retain(), StringComparer.Ordinal);
                     var appearances = retained.Count == 0 ? new Dictionary<string, LocalizationSourceLease>() : state.Appearances.ToDictionary(p => p.Key, p => p.Value.Retain(), StringComparer.Ordinal);
                     current[channelId] = new(new LocalizationChannelSnapshot(channelId, state.RequestedLanguage, state.ResolvedLanguage, state.DefaultSetId, retained, appearances));
-                    Notify(Array.AsReadOnly(new[] { channelId })); await ReleaseOwners(new[] { before });
+                    NotifySet(channelId, state); await ReleaseOwners(new[] { before });
                 }
                 finally { group.Gate.Release(); }
             });
@@ -325,57 +356,147 @@ namespace SimplyLocalize
             var result = new LocalizationPreparedSet();
             var updates = sheets?.ForSet(channel.Id, set.Id, requested);
             long textEntries = 0, assetEntries = 0, textCharacters = 0;
+            var registry = providers ?? sources;
+            var requests = new List<LocalizationSourceRequest>();
+#if UNITY_EDITOR
+            result.Requests = requests;
+            int loading = -1;
+#endif
+            foreach (string language in chain)
+            {
+                if (!set.Sources.TryGetValue(language, out var descriptors)) continue;
+                foreach (var source in descriptors)
+                {
+                    var keys = source.Kind == LocalizationSourceKind.TextTable ? set.TextKeys : set.AssetKeys;
+                    if (keys.Count > 0) requests.Add(Request(channel, source, language, requested, keys));
+                }
+            }
+
             try
             {
-                foreach (string language in chain)
+                HashSet<string> seen = null;
+                string previous = null;
+                for (int i = 0; i < requests.Count; i++)
                 {
-                    if (!set.Sources.TryGetValue(language, out var descriptors)) continue;
-                    var seen = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var source in descriptors)
+                    var request = requests[i];
+                    var source = request.Source;
+                    string language = request.Language;
+                    if (result.Sources.Count == i)
                     {
-                        var keys = set.Keys.Where(p => p.Value == (source.Kind == LocalizationSourceKind.TextTable ? LocalizationEntryKind.Text : LocalizationEntryKind.Asset)).Select(p => p.Key).ToArray();
-                        if (keys.Length == 0) continue;
-                        var lease = await (providers ?? sources).LoadAsync(Request(channel, source, language, requested, keys), token); result.Sources.Add(lease);
-                        if (source.Kind == LocalizationSourceKind.TextTable) textEntries += lease.Data.SourceEntryCount;
-                        else assetEntries += lease.Data.SourceEntryCount;
-                        textCharacters += lease.Data.Text.Sum(p => (long)p.Key.Length + (p.Value?.Length ?? 0));
-                        if (textEntries > options.MaxTextEntries || assetEntries > options.MaxAssetEntries || textCharacters > options.MaxTextCharacters)
-                            throw new InvalidOperationException("Content set exceeds configured limits: " + set.Id);
-                        if (updates != null && source.Kind == LocalizationSourceKind.TextTable)
-                            updates.AddSource(language, source, lease.Data.Text);
-                        foreach (var pair in lease.Data.Text.Where(p => set.Keys.TryGetValue(p.Key, out var kind) && kind == LocalizationEntryKind.Text))
+#if UNITY_EDITOR
+                        loading = i;
+#endif
+                        if (i + 1 < requests.Count && registry.CanPairText(source) && registry.CanPairText(requests[i + 1].Source))
+                            await LoadTextPair(registry, request, requests[i + 1], result.Sources, token);
+                        else result.Sources.Add(await registry.LoadAsync(request, token));
+#if UNITY_EDITOR
+                        loading = -1;
+#endif
+                    }
+                    var lease = result.Sources[i];
+                    var data = lease.Data;
+                    if (source.Kind == LocalizationSourceKind.TextTable) textEntries += data.SourceEntryCount;
+                    else assetEntries += data.SourceEntryCount;
+                    textCharacters += data.TextCharacters;
+                    if (textEntries > options.MaxTextEntries || assetEntries > options.MaxAssetEntries || textCharacters > options.MaxTextCharacters)
+                        throw new InvalidOperationException("Content set exceeds configured limits: " + set.Id);
+                    if (updates != null && source.Kind == LocalizationSourceKind.TextTable)
+                        updates.AddSource(language, source, data.Text);
+
+                    // Each individual table already guarantees unique keys.
+                    bool checkDuplicates = set.Sources[language].Length > 1;
+                    if (checkDuplicates && previous != language) (seen ??= new HashSet<string>(StringComparer.Ordinal)).Clear();
+                    previous = language;
+                    if (result.Text.Count == 0 && data.Text.Count > 0)
+                        result.Text.EnsureCapacity(Math.Min(set.TextKeys.Count, data.Text.Count));
+                    foreach (var pair in data.Text)
+                    {
+                        if (!set.TextKeys.Includes(pair.Key)) continue;
+                        if (checkDuplicates && !seen.Add(pair.Key)) throw DuplicateKey(pair.Key, channel.Name, set.Id, requests, result.Sources, i);
+                        if (!string.IsNullOrEmpty(pair.Value)) result.Text.TryAdd(pair.Key, new(pair.Value, language, requested));
+                    }
+                    foreach (var pair in data.Assets)
+                    {
+                        if (!set.AssetKeys.Includes(pair.Key)) continue;
+                        if (checkDuplicates && !seen.Add(pair.Key)) throw DuplicateKey(pair.Key, channel.Name, set.Id, requests, result.Sources, i);
+                        if (pair.Value != null)
                         {
-                            if (!seen.Add(pair.Key)) throw new InvalidOperationException("Multiple sources define the same key in one set/language: " + pair.Key);
-                            if (!string.IsNullOrEmpty(pair.Value) && !result.Text.ContainsKey(pair.Key)) result.Text.Add(pair.Key, new(pair.Value, language, requested));
-                        }
-                        foreach (var pair in lease.Data.Assets.Where(p => set.Keys.TryGetValue(p.Key, out var kind) && kind == LocalizationEntryKind.Asset))
-                        {
-                            if (!seen.Add(pair.Key)) throw new InvalidOperationException("Multiple sources define the same key in one set/language: " + pair.Key);
-                            if (pair.Value != null)
-                            {
-                                if (!result.Assets.TryGetValue(pair.Key, out var candidates)) result.Assets.Add(pair.Key, candidates = new());
-                                candidates.Add(new(pair.Value, language, requested, lease));
-                            }
+                            if (!result.Assets.TryGetValue(pair.Key, out var candidates)) result.Assets.Add(pair.Key, candidates = new());
+                            candidates.Add(new(pair.Value, language, requested, lease));
                         }
                     }
                 }
-                updates?.Apply(result.Text, textEntries, textCharacters);
+                if (updates != null)
+                    (textEntries, textCharacters) = await updates.ApplyAsync(result.Text, textEntries, textCharacters, token);
+                if (channel.Id == MainChannelId) packs?.Apply(set.Id, chain, requested, result.Text, options, textEntries, textCharacters);
                 return result;
             }
             catch (Exception error)
             {
+#if UNITY_EDITOR
+                if (!(error is OperationCanceledException) && !token.IsCancellationRequested)
+                {
+                    string message = error.Message;
+                    if (loading >= 0)
+                    {
+                        // Paired loads are one operation. Report both addresses without
+                        // attributing an exception to the wrong member of the pair.
+                        string Route(int n) => requests[n].Source.ProviderId + ":" + requests[n].Source.Address;
+                        bool pair = loading + 1 < requests.Count && registry.CanPairText(requests[loading].Source)
+                            && registry.CanPairText(requests[loading + 1].Source);
+                        message = Route(loading) + (pair ? " + " + Route(loading + 1) : "") + " — " + message;
+                    }
+                    LastSetFailure = (channel.Id, set.Id, requested, message);
+                }
+#endif
                 try { await LocalizationChannelSnapshot.ReleaseSources(result.Sources); }
                 catch (Exception cleanup) { throw new AggregateException("Set preparation and cleanup failed.", error, cleanup); }
                 throw;
             }
         }
+        private static InvalidOperationException DuplicateKey(string key, string channel, string set,
+            List<LocalizationSourceRequest> requests, List<LocalizationSourceLease> sources, int current)
+        {
+            // Search only on failure. The common path keeps the existing key set.
+            var request = requests[current];
+            string Describe(int index) => requests[index].Source.ProviderId + ":" + requests[index].Source.Address;
+            string first = null;
+            for (int i = 0; i < current; i++)
+            {
+                if (requests[i].Language != request.Language) continue;
+                var data = sources[i].Data;
+                if (data.Text.ContainsKey(key) || data.Assets.ContainsKey(key)) { first = Describe(i); break; }
+            }
+            return new InvalidOperationException($"Multiple sources define the same key in one set/language: {key} " +
+                $"({channel} / {set} / {request.Language}) — {first} and {Describe(current)}.");
+        }
+
+        // Start on Unity's thread, overlap at most two built-in text tables, merge in declaration
+        // order. Wait even after a failure so preparation cleanup can release every late success.
+        private static async Task LoadTextPair(LocalizationSourceRegistry registry, LocalizationSourceRequest first,
+            LocalizationSourceRequest second, List<LocalizationSourceLease> owners, CancellationToken token)
+        {
+            var a = registry.LoadAsync(first, token);
+            var b = registry.LoadAsync(second, token);
+            try { await Task.WhenAll(a, b); }
+            finally
+            {
+                if (a.IsCompletedSuccessfully) owners.Add(a.Result);
+                if (b.IsCompletedSuccessfully) owners.Add(b.Result);
+            }
+        }
+
         private async Task PrepareAppearances(LocalizationRuntimeDefinition.Channel channel, string requested, string[] chain, Dictionary<string, LocalizationSourceLease> target, CancellationToken token,
             LocalizationSourceRegistry providers = null)
         {
             foreach (string language in chain)
                 if (definition.Appearances.TryGetValue(language, out var source)) target.Add(language, await (providers ?? sources).LoadAsync(Request(channel, source, language, requested, null), token));
+            if (channel.Id == MainChannelId && packs?.IsAddition(chain[0]) == true)
+                foreach (string fallback in chain)
+                    if (target.TryGetValue(fallback, out var appearance))
+                    { target.Add(chain[0], appearance.Retain()); break; }
         }
-        private LocalizationSourceRequest Request(LocalizationRuntimeDefinition.Channel channel, LocalizationSourceReference source, string language, string requested, string[] keys) =>
+        private LocalizationSourceRequest Request(LocalizationRuntimeDefinition.Channel channel, LocalizationSourceReference source, string language, string requested, LocalizationSourceKeys keys) =>
             new(source, language, keys, options, ownerId, (options.DiagnosticName ?? "Localization runtime") + "/" + channel.Name, requested);
         private LocalizationRuntimeDefinition.Channel Channel(string id)
         { EnsureUsable(); return definition.Channels.TryGetValue(id ?? MainChannelId, out var channel) ? channel : throw new ArgumentException("Unknown channel identity.", nameof(id)); }
@@ -384,9 +505,21 @@ namespace SimplyLocalize
             string code = LocalizationLanguageCode.Normalize(language ?? channel.DefaultLanguage);
             return channel.Languages.Contains(code) ? code : throw new ArgumentException("Language is not available to channel " + channel.Name + ": " + code, nameof(language));
         }
-        private void Notify(IReadOnlyList<string> channels)
+        private void NotifySet(string channelId, LocalizationChannelSnapshot before)
         {
-            foreach (Action<LocalizationRuntime, IReadOnlyList<string>> subscriber in Changed?.GetInvocationList() ?? Array.Empty<Delegate>())
+            bool appearanceChanged = before.Appearances.Count != current[channelId].Snapshot.Appearances.Count;
+            if (Changed != null || (appearanceChanged && ChannelsRefreshed != null))
+                Notify(Array.AsReadOnly(new[] { channelId }), appearanceChanged);
+        }
+        private void Notify(IReadOnlyList<string> channels, bool refreshBindings = true)
+        {
+            var observers = Changed;
+            if (refreshBindings) Dispatch(ChannelsRefreshed, channels);
+            Dispatch(observers, channels);
+        }
+        private void Dispatch(Action<LocalizationRuntime, IReadOnlyList<string>> handlers, IReadOnlyList<string> channels)
+        {
+            foreach (Action<LocalizationRuntime, IReadOnlyList<string>> subscriber in handlers?.GetInvocationList() ?? Array.Empty<Delegate>())
                 try { subscriber(this, channels); } catch (Exception error) { Report(error); }
         }
         private void Report(Exception error)
@@ -434,7 +567,7 @@ namespace SimplyLocalize
                     try { await Task.WhenAll(operations.ToArray()); } catch { /* Each operation keeps its own failure. */ }
                     if (sheets != null) await sheets.Drain();
                     var owners = current.Values.ToArray(); current.Clear(); IsInitialized = false;
-                    Changed = null;
+                    Changed = null; ChannelsRefreshed = null;
                     await ReleaseOwners(owners);
                 }
                 catch (Exception error) { failure = error; }

@@ -16,6 +16,11 @@ namespace SimplyLocalize.Components
         private LocalizationSetUsage setUsage;
         private int refreshVersion;
         protected virtual LocalizationEntryKind? RequiredEntryKind => null;
+        // A custom component without a declared entry kind may read any set in its channel.
+        internal virtual bool ObserveSetChanges => !RequiredEntryKind.HasValue;
+        internal virtual bool NeedsChannelRefresh => true;
+        internal bool WaitingForSet => setUsage?.Waiting == true;
+        private bool observingSets;
         private LocalizationRuntime assignedRuntime, boundRuntime;
         private Task releaseCompletion = Task.CompletedTask;
         public string Key { get => _key; set { if (_key == value) return; _key = value; RefreshIfReady(); } }
@@ -45,23 +50,42 @@ namespace SimplyLocalize.Components
         private void Rebind() { if (isActiveAndEnabled) Attach(explicitBinding ? assignedRuntime : Localization.Runtime); }
         private void Attach(LocalizationRuntime value)
         {
-            if (boundRuntime != null) { boundRuntime.Changed -= Changed; boundRuntime.Releasing -= Closing; }
+            if (boundRuntime != null)
+            {
+                if (observingSets) boundRuntime.Changed -= Changed;
+                else boundRuntime.ChannelsRefreshed -= Changed;
+                boundRuntime.Releasing -= Closing;
+            }
             ClearLocalizedValue(); boundRuntime = value != null && !value.IsReleased ? value : null;
-            if (boundRuntime != null) { boundRuntime.Changed += Changed; boundRuntime.Releasing += Closing; }
+            if (boundRuntime != null)
+            {
+                observingSets = ObserveSetChanges;
+                if (observingSets) boundRuntime.Changed += Changed;
+                else boundRuntime.ChannelsRefreshed += Changed;
+                boundRuntime.Releasing += Closing;
+            }
             RefreshIfReady();
         }
         private void Closing(LocalizationRuntime sender) { if (ReferenceEquals(boundRuntime, sender)) Attach(null); }
         private void Changed(LocalizationRuntime sender, IReadOnlyList<string> channels)
-        { if (ReferenceEquals(boundRuntime, sender) && channels.Contains(EffectiveChannelId)) RefreshIfReady(); }
+        { if (ReferenceEquals(boundRuntime, sender) && channels.Contains(EffectiveChannelId) && NeedsChannelRefresh) RefreshIfReady(); }
         private void RefreshIfReady()
         {
             int version = ++refreshVersion;
             bool ready = IsReady && isActiveAndEnabled;
             string set = ready && RequiredEntryKind.HasValue
                 ? boundRuntime.FindDemandSet(EffectiveChannelId, EffectiveSetId, _key, _entry, RequiredEntryKind.Value) : null;
-            if (set != null) setUsage ??= new LocalizationSetUsage();
+            if (set != null) setUsage ??= new LocalizationSetUsage(SetReady);
             if (setUsage != null) TrackRelease(setUsage.Bind(ready ? boundRuntime : null, EffectiveChannelId, set));
-            if (ready && refreshVersion == version) Refresh();
+            if (!ready || refreshVersion != version) return;
+            if (WaitingForSet) ClearLocalizedValue();
+            else Refresh();
+        }
+        private void SetReady()
+        {
+            // An inline load completes inside Bind. Suppress the outer refresh in that case.
+            ++refreshVersion;
+            if (IsReady && isActiveAndEnabled) Refresh();
         }
         protected bool TryResolveText(out LocalizationTextValue value)
         {

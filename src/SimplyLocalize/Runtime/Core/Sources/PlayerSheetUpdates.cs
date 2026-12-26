@@ -11,51 +11,62 @@ namespace SimplyLocalize
 {
     internal sealed class PlayerSheetUpdates
     {
+        // Runtimes can share the same persistent cache. Serialize read/compare/replace for
+        // a given worksheet without holding a lock across awaits or retaining a lock per URL.
+        private static readonly object[] CacheLocks = Enumerable.Range(0, 32).Select(_ => new object()).ToArray();
+
         private sealed class Table
         {
             internal string Channel, Set, Url;
             internal PlayerSheetLink Link;
             internal Dictionary<string, LocalizationSourceReference> Sources;
             internal Dictionary<string, string> Ids;
-            internal bool Checked, RefreshPending;
+            internal bool Checked, RefreshPending, IndexChecked;
             internal Task RefreshTask;
             internal Dictionary<string, Dictionary<string, string>> Values;
-            internal string PendingCsv, StagedCsv, CachePath, Fingerprint;
+            internal string PendingCsv, StagedCsv, CacheId, CachePath, Fingerprint;
             internal PlayerSheetSchema Schema, VerifiedCacheSchema;
+            internal object CacheLock => CacheLocks[CacheId.GetHashCode() & (CacheLocks.Length - 1)];
+            internal Table ForRefresh() => (Table)MemberwiseClone();
         }
 
         private readonly List<Table> tables = new();
         private readonly Dictionary<(string channel, string set, string language, string address), Table> routes = new();
         private readonly LocalizationRuntimeOptions limits;
+        private readonly Func<LocalizationSourceRegistry> currentProviders;
         private readonly Func<string, Stopwatch, CancellationToken, Task<string>> fetch;
-        private readonly string cacheDirectory;
+        private readonly string cacheDirectory, streamingAssets, buildGuid;
         private readonly bool waitAtStartup;
 
         internal PlayerSheetUpdates(LocalizationProjectConfig config, LocalizationRuntimeOptions limits,
-            Func<string, Stopwatch, CancellationToken, Task<string>> fetch = null, string cacheDirectory = null)
+            Func<LocalizationSourceRegistry> currentProviders,
+            Func<string, Stopwatch, CancellationToken, Task<string>> fetch = null, string cacheDirectory = null,
+            string streamingAssets = null)
         {
             this.limits = limits;
+            this.currentProviders = currentProviders;
             waitAtStartup = config.SheetUpdates == SheetUpdateMode.WaitAtStartup;
             this.fetch = fetch ?? PlayerSheetDownload.Fetch;
             this.cacheDirectory = cacheDirectory ?? Path.Combine(Application.persistentDataPath, "SimplyLocalize", "Sheets");
+            buildGuid = Application.isEditor ? null : Application.buildGUID;
+            string root = streamingAssets ?? (Application.isEditor ? null : Application.streamingAssetsPath);
+            // StreamingAssets can be a URL or part of an APK. Never issue an extra network request.
+            if (!string.IsNullOrEmpty(root) && !root.Contains("://") && !root.StartsWith("jar:", StringComparison.OrdinalIgnoreCase))
+                this.streamingAssets = root;
+            var ids = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
             foreach (var link in config.PlayerSheets)
             {
                 var set = config.Sets.FirstOrDefault(s => s.Id == link.Set);
                 var channel = config.Channels.FirstOrDefault(c => c.Id == link.Channel);
                 if (set == null || channel == null || !channel.SetIds.Contains(set.Id)) continue;
-                var table = new Table { Channel = channel.Id, Set = set.Id, Url = link.Url, Link = link,
-                    Ids = set.Entries.Where(e => e.Kind == LocalizationEntryKind.Text).ToDictionary(e => e.Key, e => e.Id),
-                    Sources = new(StringComparer.Ordinal) };
-                foreach (var column in link.Columns)
-                {
-                    if (!channel.Languages.Contains(column.Language)) continue;
-                    var source = set.Sources.FirstOrDefault(s => s.Language == column.Language)?.Sources.FirstOrDefault(
-                        s => s.Kind == LocalizationSourceKind.TextTable && s.ProviderId == LocalizationSourceReference.ResourcesProvider && s.Address == column.Address);
-                    if (source == null) continue;
-                    table.Sources.Add(column.Language, new(source.ProviderId, source.Address, source.Kind));
-                    routes.Add((channel.Id, set.Id, column.Language, source.Address), table);
-                }
-                if (table.Sources.Count > 0) tables.Add(table);
+                var sources = link.ResolveSources(channel, set);
+                if (sources.Count == 0) continue;
+                if (!ids.TryGetValue(set.Id, out var entries))
+                    ids.Add(set.Id, entries = set.Entries.Where(e => e.Kind == LocalizationEntryKind.Text).ToDictionary(e => e.Key, e => e.Id));
+                var table = new Table { Channel = channel.Id, Set = set.Id, Url = link.Url, Link = link, Ids = entries, Sources = sources };
+                foreach (var column in sources)
+                    routes.Add((channel.Id, set.Id, column.Key, column.Value.Address), table);
+                tables.Add(table);
             }
         }
 
@@ -67,11 +78,19 @@ namespace SimplyLocalize
 
         private async Task Load(Table table, Stopwatch elapsed, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
+            table.Values = null;
+            table.PendingCsv = table.StagedCsv = null;
             try
             {
-                string path = Path.Combine(cacheDirectory, table.Link.CacheId + ".csv");
+                table.CacheId = table.Link.CacheId;
+                string path = Path.Combine(cacheDirectory, table.CacheId + ".csv");
                 table.CachePath = path;
-                try { await ReadLocal(table, path, token); }
+                try
+                {
+                    if (File.Exists(path) || File.Exists(path + ".next"))
+                        await WithSchema(table, true, warnings => ReadLocal(table, warnings, token), token);
+                }
                 catch (Exception e) when (!(e is OperationCanceledException))
                 {
                     UnityEngine.Debug.LogWarning("[SimplyLocalize] Ignoring unreadable worksheet cache. " + e.Message);
@@ -81,8 +100,10 @@ namespace SimplyLocalize
                 {
                     string csv = await fetch(PlayerSheetLink.CsvUrl(table.Url), elapsed, token);
                     token.ThrowIfCancellationRequested();
-                    await PrepareSchema(table, token);
-                    SetCandidate(table, csv);
+                    await WithSchema(table, false, _ => {
+                        table.Values = Parse(table.Schema, csv, token);
+                        table.PendingCsv = csv;
+                    }, token);
                 }
             }
             catch (Exception e) when (!(e is OperationCanceledException))
@@ -93,53 +114,102 @@ namespace SimplyLocalize
             table.Checked = true;
         }
 
-        private async Task ReadLocal(Table table, string path, CancellationToken token)
+        private void ReadLocal(Table table, List<string> warnings, CancellationToken token)
         {
-            if (!File.Exists(path) && !File.Exists(path + ".next")) return;
-            if (!RestoreSchemaIndex(table))
-            {
-                await PrepareSchema(table, token);
-                SaveSchemaIndex(table);
-            }
-            string staged = PlayerSheetDownload.ReadCache(path + ".next", table.Fingerprint);
+            string staged;
+            lock (table.CacheLock) staged = PlayerSheetDownload.ReadCache(table.CachePath + ".next", table.Fingerprint);
             if (staged != null)
             {
-                try { table.Values = ParseCached(table, staged); table.PendingCsv = table.StagedCsv = staged; }
-                catch (FormatException e) { UnityEngine.Debug.LogWarning("[SimplyLocalize] Ignoring staged worksheet. " + e.Message); }
+                try { table.Values = ParseCached(table, staged, token); table.PendingCsv = table.StagedCsv = staged; return; }
+                catch (FormatException e) { warnings.Add("Ignoring staged worksheet. " + e.Message); }
             }
-            if (table.Values == null)
-            {
-                string cached = PlayerSheetDownload.ReadCache(path, table.Fingerprint);
-                if (cached != null) table.Values = ParseCached(table, cached);
-            }
+            string cached;
+            lock (table.CacheLock) cached = PlayerSheetDownload.ReadCache(table.CachePath, table.Fingerprint);
+            if (cached != null) table.Values = ParseCached(table, cached, token);
         }
 
-        private async Task PrepareSchema(Table table, CancellationToken token)
+        private bool UseBuildIndex(Table table, List<string> warnings)
         {
-            if (table.Schema != null) return;
-            var schema = new PlayerSheetSchema(table.Sources.Keys);
-            var provider = new ResourcesLocalizationSourceProvider();
-            foreach (var source in table.Sources)
+            table.IndexChecked = true;
+            try
             {
-                var lease = await provider.LoadAsync(new LocalizationSourceRequest(source.Value, source.Key, null, limits), token);
-                try
-                {
-                    foreach (var cell in lease.Data.Text)
-                        if (table.Ids.TryGetValue(cell.Key, out string id)) schema.Add(id, cell.Key, source.Key, cell.Value);
-                }
-                finally { await lease.ReleaseAsync(); }
+                table.Schema = PlayerSheetSchema.ReadIndex(streamingAssets, table.CacheId, table.Sources, table.Ids, limits);
+                if (table.Schema == null) return false;
+                table.Fingerprint = table.Schema.Fingerprint();
+                return true;
             }
-            table.Schema = schema;
-            table.Fingerprint = schema.Fingerprint();
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
+            {
+                warnings.Add("Ignoring unreadable bundled worksheet index. " + e.Message);
+                return false;
+            }
         }
 
-        // A built player's Resources never change in place. Reuse its verified worksheet membership
+        private async Task WithSchema(Table table, bool cached, Action<List<string>> process, CancellationToken token)
+        {
+            // Resolve the registry on Unity's thread once, even if providers are replaced while loading.
+            var providers = currentProviders();
+            bool bundled = table.Schema == null && !table.IndexChecked && streamingAssets != null
+                && table.Sources.Values.All(providers.UsesBundledTableProvider);
+            var warnings = new List<string>();
+            try
+            {
+                // A verified cache index only validates previously accepted data, never a download.
+                if (table.Schema != null || bundled || cached && !string.IsNullOrEmpty(buildGuid))
+                {
+                    bool done = await PlayerSheetDownload.Run(() =>
+                    {
+                        if (table.Schema == null && !(bundled && UseBuildIndex(table, warnings))
+                            && !(cached && RestoreSchemaIndex(table))) return false;
+                        token.ThrowIfCancellationRequested();
+                        process(warnings);
+                        return true;
+                    }, token);
+                    if (done) return;
+                }
+
+                // Consume each managed text dictionary before loading the next language.
+                // Only registered strings survive in the schema. Leases stay on Unity's thread.
+                var schema = new PlayerSheetSchema(table.Sources.Keys);
+                int remaining = table.Sources.Count;
+                foreach (var source in table.Sources)
+                {
+                    var lease = await providers.LoadAsync(new LocalizationSourceRequest(source.Value, source.Key, null, limits), token);
+                    IReadOnlyDictionary<string, string> column;
+                    try { column = lease.Data.Text; }
+                    finally { await lease.ReleaseAsync(); }
+                    bool last = --remaining == 0;
+                    await PlayerSheetDownload.Run(() =>
+                    {
+                        foreach (var cell in column)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (table.Ids.TryGetValue(cell.Key, out string id)) schema.Add(id, cell.Key, source.Key, cell.Value);
+                        }
+                        if (!last) return false;
+                        table.Fingerprint = schema.Fingerprint(token);
+                        table.Schema = schema;
+                        if (cached) lock (table.CacheLock) SaveSchemaIndex(table, warnings, token);
+                        process(warnings);
+                        return true;
+                    }, token);
+                }
+            }
+            finally { Report(warnings); }
+        }
+
+        private static void Report(List<string> warnings)
+        {
+            foreach (string message in warnings) UnityEngine.Debug.LogWarning("[SimplyLocalize] " + message);
+        }
+
+        // Reuse the build's verified worksheet membership for bundled tables
         // so opening a cached translation does not load every bundled language before the first scene.
         private bool RestoreSchemaIndex(Table table)
         {
-            if (Application.isEditor || string.IsNullOrEmpty(Application.buildGUID)) return false;
+            if (string.IsNullOrEmpty(buildGuid)) return false;
             string index;
-            try { index = PlayerSheetDownload.ReadCache(table.CachePath + ".index", Application.buildGUID); }
+            try { lock (table.CacheLock) index = PlayerSheetDownload.ReadCache(table.CachePath + ".index", buildGuid); }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
             if (index == null) return false;
             string[] parts = index.Split('\n');
@@ -153,37 +223,31 @@ namespace SimplyLocalize
             return true;
         }
 
-        private static void SaveSchemaIndex(Table table)
+        private void SaveSchemaIndex(Table table, List<string> warnings, CancellationToken token)
         {
-            if (table.Schema == null || Application.isEditor || string.IsNullOrEmpty(Application.buildGUID)) return;
+            if (table.Schema == null || table.Schema.IsIndexed || string.IsNullOrEmpty(buildGuid)) return;
             string index = table.Fingerprint + "\n" + string.Join("\n", table.Schema.EntryIds);
             string path = table.CachePath + ".index";
             try
             {
-                if (PlayerSheetDownload.ReadCache(path, Application.buildGUID) != index)
-                    PlayerSheetDownload.SaveCache(path, index, Application.buildGUID);
+                if (PlayerSheetDownload.ReadCache(path, buildGuid) != index)
+                    PlayerSheetDownload.SaveCache(path, index, buildGuid, token);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                UnityEngine.Debug.LogWarning("[SimplyLocalize] Could not cache worksheet schema. " + e.Message);
+                warnings.Add("Could not cache worksheet schema. " + e.Message);
             }
         }
 
-        private Dictionary<string, Dictionary<string, string>> ParseCached(Table table, string csv) =>
-            Parse(table.VerifiedCacheSchema ?? table.Schema, csv, checkParameters: table.VerifiedCacheSchema == null);
-
-        private void SetCandidate(Table table, string csv)
-        {
-            table.Values = Parse(table.Schema, csv);
-            table.PendingCsv = csv;
-        }
+        private Dictionary<string, Dictionary<string, string>> ParseCached(Table table, string csv, CancellationToken token) =>
+            Parse(table.VerifiedCacheSchema ?? table.Schema, csv, token, checkParameters: table.VerifiedCacheSchema == null);
 
         internal void StartRefresh(CancellationToken lifetime)
         {
             foreach (var table in tables.Where(t => t.Checked && t.RefreshPending))
             {
                 table.RefreshPending = false;
-                table.RefreshTask = Refresh(table, lifetime);
+                table.RefreshTask = Refresh(table.ForRefresh(), lifetime);
             }
         }
 
@@ -197,25 +261,30 @@ namespace SimplyLocalize
                 token.ThrowIfCancellationRequested();
                 string csv = await fetch(PlayerSheetLink.CsvUrl(table.Url), Stopwatch.StartNew(), token);
                 token.ThrowIfCancellationRequested();
-                await PrepareSchema(table, token);
-                Parse(table.Schema, csv);
-                token.ThrowIfCancellationRequested();
-                // Only a new runtime consumes this file. The current session keeps its selected values.
-                string staged = table.CachePath + ".next";
-                string previous = PlayerSheetDownload.ReadCache(staged, table.Fingerprint)
-                    ?? PlayerSheetDownload.ReadCache(table.CachePath, table.Fingerprint);
-                if (previous != csv) PlayerSheetDownload.SaveCache(staged, csv, table.Fingerprint);
-                SaveSchemaIndex(table);
+                await WithSchema(table, false, warnings =>
+                {
+                    Parse(table.Schema, csv, token);
+                    // Only a new runtime consumes this file. The current session keeps its selected values.
+                    lock (table.CacheLock)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        string staged = table.CachePath + ".next";
+                        string previous = PlayerSheetDownload.ReadCache(staged, table.Fingerprint)
+                            ?? PlayerSheetDownload.ReadCache(table.CachePath, table.Fingerprint);
+                        if (previous != csv) PlayerSheetDownload.SaveCache(staged, csv, table.Fingerprint, token);
+                        SaveSchemaIndex(table, warnings, token);
+                    }
+                }, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception e) { UnityEngine.Debug.LogWarning("[SimplyLocalize] Background worksheet update skipped. " + e.Message); }
         }
 
-        private Dictionary<string, Dictionary<string, string>> Parse(PlayerSheetSchema schema, string csv, bool checkParameters = true)
+        private Dictionary<string, Dictionary<string, string>> Parse(PlayerSheetSchema schema, string csv, CancellationToken token, bool checkParameters = true)
         {
             if (csv.Length > limits.MaxSourceCharacters || csv.Length > limits.MaxTextCharacters)
                 throw new FormatException("Worksheet exceeds runtime text limits.");
-            return schema.Read(csv, limits.MaxTextEntries, out _, checkParameters);
+            return schema.Read(csv, limits.MaxTextEntries, out _, checkParameters, token);
         }
 
         internal SetUpdate ForSet(string channel, string set, string requested) =>
@@ -233,68 +302,111 @@ namespace SimplyLocalize
             internal void AddSource(string language, LocalizationSourceReference source, IReadOnlyDictionary<string, string> text)
             {
                 Table table = null;
-                if (source.ProviderId == LocalizationSourceReference.ResourcesProvider)
+                if (source.IsProjectTable)
                     owner.routes.TryGetValue((channel, set, language, source.Address), out table);
                 sources.Add((language, table, text));
             }
 
-            internal void Apply(Dictionary<string, LocalizationTextValue> text, long entries, long characters)
+            internal async Task<(long entries, long characters)> ApplyAsync(Dictionary<string, LocalizationTextValue> text,
+                long entries, long characters, CancellationToken token)
             {
-                bool accepted = TryMerge(text, entries, characters);
-                var pending = sources.Select(s => s.table).Where(t => t?.PendingCsv != null).Distinct().ToList();
-                // A fresh worksheet may exceed the combined set budget even if it passed individual validation.
-                // Try the previous staged response, then the last accepted cache, before falling back to the build.
-                if (!accepted && pending.Any(t => t.StagedCsv != null && t.PendingCsv != t.StagedCsv))
+                var warnings = new List<string>();
+                try
                 {
-                    foreach (var table in pending) Restore(table, table.StagedCsv);
-                    accepted = TryMerge(text, entries, characters);
+                    // This set belongs exclusively to the channel's preparation until the await completes.
+                    return await PlayerSheetDownload.Run(() => Apply(text, entries, characters, warnings, token), token);
                 }
-                if (!accepted)
+                finally { Report(warnings); }
+            }
+
+            private (long, long) Apply(Dictionary<string, LocalizationTextValue> text, long entries, long characters,
+                List<string> warnings, CancellationToken token)
+            {
+                bool accepted = TryMerge(text, ref entries, ref characters, token);
+                var pending = sources.Select(s => s.table).Where(t => t?.PendingCsv != null).Distinct().ToList();
+                // A fresh worksheet may exceed the combined set budget even if individually valid.
+                // Keep the original references so cancellation cannot discard a pending candidate.
+                if (!accepted && pending.Count != 0)
                 {
-                    foreach (var table in pending) Restore(table, null);
-                    TryMerge(text, entries, characters);
+                    var originals = pending.Select(t => (table: t, t.Values, t.PendingCsv)).ToList();
+                    try
+                    {
+                        if (pending.Any(t => t.StagedCsv != null && t.PendingCsv != t.StagedCsv))
+                        {
+                            foreach (var table in pending) Restore(table, table.StagedCsv, warnings, token);
+                            accepted = TryMerge(text, ref entries, ref characters, token);
+                        }
+                        if (!accepted)
+                        {
+                            foreach (var table in pending) Restore(table, null, warnings, token);
+                            TryMerge(text, ref entries, ref characters, token);
+                        }
+                        token.ThrowIfCancellationRequested();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        foreach (var original in originals)
+                            (original.table.Values, original.table.PendingCsv) = (original.Values, original.PendingCsv);
+                        throw;
+                    }
                 }
                 foreach (var table in pending)
                 {
                     try
                     {
-                        if (accepted && table.PendingCsv != null)
+                        lock (table.CacheLock)
                         {
-                            PlayerSheetDownload.SaveCache(table.CachePath, table.PendingCsv, table.Fingerprint);
-                            SaveSchemaIndex(table);
+                            token.ThrowIfCancellationRequested();
+                            if (accepted && table.PendingCsv != null)
+                            {
+                                PlayerSheetDownload.SaveCache(table.CachePath, table.PendingCsv, table.Fingerprint, token);
+                                owner.SaveSchemaIndex(table, warnings, token);
+                            }
+                            string staged = table.CachePath + ".next";
+                            if (table.StagedCsv != null && PlayerSheetDownload.ReadCache(staged, table.Fingerprint) == table.StagedCsv)
+                                File.Delete(staged);
                         }
-                        string staged = table.CachePath + ".next";
-                        if (table.StagedCsv != null && PlayerSheetDownload.ReadCache(staged, table.Fingerprint) == table.StagedCsv)
-                            File.Delete(staged);
                     }
-                    catch (Exception e) { UnityEngine.Debug.LogWarning("[SimplyLocalize] Worksheet cache unavailable. " + e.Message); }
-                    finally { table.PendingCsv = table.StagedCsv = null; }
+                    catch (Exception e) when (!(e is OperationCanceledException)) { warnings.Add("Worksheet cache unavailable. " + e.Message); }
+                    table.PendingCsv = table.StagedCsv = null;
                 }
+                return (entries, characters);
             }
 
-            private void Restore(Table table, string staged)
+            private void Restore(Table table, string staged, List<string> warnings, CancellationToken token)
             {
-                table.Values = null; table.PendingCsv = staged;
+                table.Values = null; table.PendingCsv = null;
                 try
                 {
-                    string previous = staged ?? PlayerSheetDownload.ReadCache(table.CachePath, table.Fingerprint);
-                    if (previous != null) table.Values = owner.ParseCached(table, previous);
+                    string previous = staged;
+                    if (previous == null)
+                        lock (table.CacheLock) previous = PlayerSheetDownload.ReadCache(table.CachePath, table.Fingerprint);
+                    if (previous != null) table.Values = owner.ParseCached(table, previous, token);
+                    table.PendingCsv = staged;
                 }
-                catch (Exception e) { UnityEngine.Debug.LogWarning("[SimplyLocalize] Worksheet cache unavailable. " + e.Message); }
+                catch (Exception e) when (!(e is OperationCanceledException)) { warnings.Add("Worksheet cache unavailable. " + e.Message); }
             }
 
-            private bool TryMerge(Dictionary<string, LocalizationTextValue> baseline, long entries, long characters)
+            private bool TryMerge(Dictionary<string, LocalizationTextValue> baseline, ref long totalEntries, ref long totalCharacters, CancellationToken token)
             {
+                long entries = totalEntries, characters = totalCharacters;
                 var updates = new Dictionary<string, LocalizationTextValue>(StringComparer.Ordinal);
+#if UNITY_EDITOR
+                var origins = new Dictionary<string, LocalizationSourceReference>(StringComparer.Ordinal);
+#endif
                 var earlierLanguages = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var group in sources.GroupBy(s => s.language))
                 {
+#if UNITY_EDITOR
+                    origins.Clear();
+#endif
                     var cells = new Dictionary<string, string>(StringComparer.Ordinal);
                     foreach (var source in group)
                     {
                         if (source.table?.Values == null || !source.table.Values.TryGetValue(group.Key, out var values)) continue;
                         foreach (var p in values)
                         {
+                            token.ThrowIfCancellationRequested();
                             if (source.text.TryGetValue(p.Key, out var original)) characters += p.Value.Length - (original?.Length ?? 0);
                             else
                             {
@@ -309,14 +421,24 @@ namespace SimplyLocalize
                                 entries++; characters += p.Key.Length + p.Value.Length;
                             }
                             cells[p.Key] = p.Value;
+#if UNITY_EDITOR
+                            origins[p.Key] = source.table.Sources[group.Key];
+#endif
                         }
                     }
                     foreach (var p in cells)
                         if (p.Value != null && (!baseline.TryGetValue(p.Key, out var bundled) || !earlierLanguages.Contains(bundled.Language)))
+#if UNITY_EDITOR
+                            updates.TryAdd(p.Key, new(p.Value, group.Key, requested, origins[p.Key]));
+#else
                             updates.TryAdd(p.Key, new(p.Value, group.Key, requested));
+#endif
                     earlierLanguages.Add(group.Key);
                 }
                 if (entries > owner.limits.MaxTextEntries || characters > owner.limits.MaxTextCharacters) return false;
+                token.ThrowIfCancellationRequested();
+                totalEntries = entries;
+                totalCharacters = characters;
                 foreach (var p in updates) baseline[p.Key] = p.Value;
                 return true;
             }

@@ -10,16 +10,21 @@ namespace SimplyLocalize.Editor.Windows
     internal sealed class LanguagePickerPopup : EditorWindow
     {
         private Func<string, bool> _isSelected;
-        private Action<LanguageDefinition> _add;
+        private Func<LanguageDefinition, bool> _add;
         private ListView _results;
         private TextField _search;
         private HelpBox _message;
         private Button _addButton;
 
-        internal static Button CreateButton(EditorWindow owner, Func<string, bool> isSelected, Action<LanguageDefinition> add)
+        internal static Button CreateButton(EditorWindow owner, Func<string, bool> isSelected, Action<LanguageDefinition> add, bool primary = true)
+            => CreateButton(owner, isSelected, entry => { add(entry); return true; }, primary);
+
+        // A pending review in the owner closes the picker without reporting a successful addition.
+        internal static Button CreateButton(EditorWindow owner, Func<string, bool> isSelected, Func<LanguageDefinition, bool> add, bool primary = true)
         {
             var button = new Button { name = "openLanguagePicker", text = "+ Add language" };
-            LanguagePickerStyle.Primary(button);
+            if (primary) LocalizationEditorStyle.Primary(button);
+            else button.style.height = 28;
             button.clicked += () =>
             {
                 var popup = CreateInstance<LanguagePickerPopup>();
@@ -46,7 +51,7 @@ namespace SimplyLocalize.Editor.Windows
             root.style.paddingLeft = root.style.paddingRight = 14;
             root.style.paddingTop = root.style.paddingBottom = 12;
             var header = new VisualElement { style = { flexDirection = FlexDirection.Row, justifyContent = Justify.SpaceBetween, alignItems = Align.Center, marginBottom = 10 } };
-            header.Add(LanguagePickerStyle.Heading("Add language"));
+            header.Add(LocalizationEditorStyle.Heading("Add language"));
             header.Add(new Button(Close) { name = "closeLanguagePicker", text = "×", tooltip = "Close" });
             root.Add(header);
 
@@ -63,7 +68,7 @@ namespace SimplyLocalize.Editor.Windows
                 var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, paddingLeft = 8, paddingRight = 8, height = 38 } };
                 row.Add(new Label { name = "languageName", style = { flexGrow = 1, overflow = Overflow.Hidden } });
                 var code = new Label { name = "languageCode" };
-                LanguagePickerStyle.Badge(code);
+                LocalizationEditorStyle.Badge(code);
                 row.Add(code);
                 return row;
             };
@@ -82,7 +87,7 @@ namespace SimplyLocalize.Editor.Windows
             var empty = new Label("No languages found") { name = "noLanguageMatches", style = { marginTop = 8 } };
             catalog.Add(empty);
             _addButton = new Button(AddResult) { name = "addSelectedLanguage", text = "Add language" };
-            LanguagePickerStyle.Primary(_addButton);
+            LocalizationEditorStyle.Primary(_addButton);
             _addButton.style.marginTop = 8;
             catalog.Add(_addButton);
             void Search()
@@ -124,7 +129,7 @@ namespace SimplyLocalize.Editor.Windows
                 }
                 catch (Exception error) { ShowError(error); }
             }) { name = "addCustomLanguage", text = "Add language" };
-            LanguagePickerStyle.Primary(customAdd);
+            LocalizationEditorStyle.Primary(customAdd);
             custom.Add(customAdd);
             root.Add(custom);
             var customButton = new Button(() => { catalog.style.display = DisplayStyle.None; custom.style.display = DisplayStyle.Flex; _message.style.display = DisplayStyle.None; customCode.Focus(); }) { name = "openCustomLanguage", text = "Add a custom language" };
@@ -152,7 +157,7 @@ namespace SimplyLocalize.Editor.Windows
         {
             try
             {
-                if (!_isSelected(entry.Code)) _add(entry);
+                if (!_isSelected(entry.Code) && !_add(entry)) { Close(); return; }
                 _message.messageType = HelpBoxMessageType.Info;
                 _message.text = entry.Label + " added";
                 _message.style.display = DisplayStyle.Flex;
@@ -167,39 +172,6 @@ namespace SimplyLocalize.Editor.Windows
             _message.messageType = HelpBoxMessageType.Error;
             _message.text = error.Message;
             _message.style.display = DisplayStyle.Flex;
-        }
-    }
-
-    internal static class LanguagePickerStyle
-    {
-        internal static void Primary(Button button)
-        {
-            button.style.backgroundColor = new Color(0.17f, 0.39f, 0.66f);
-            button.style.color = Color.white;
-            button.style.height = 28;
-            button.style.paddingLeft = button.style.paddingRight = 12;
-            button.style.borderTopWidth = button.style.borderBottomWidth = button.style.borderLeftWidth = button.style.borderRightWidth = 0;
-            button.style.borderTopLeftRadius = button.style.borderTopRightRadius = button.style.borderBottomLeftRadius = button.style.borderBottomRightRadius = 4;
-        }
-
-        internal static Label Heading(string text) => new Label(text) { style = { fontSize = 13, unityFontStyleAndWeight = FontStyle.Bold } };
-
-        internal static void Badge(VisualElement element)
-        {
-            element.style.backgroundColor = EditorGUIUtility.isProSkin ? new Color(0.18f, 0.28f, 0.39f) : new Color(0.81f, 0.88f, 0.96f);
-            element.style.color = EditorGUIUtility.isProSkin ? new Color(0.75f, 0.86f, 1f) : new Color(0.14f, 0.28f, 0.46f);
-            element.style.paddingLeft = element.style.paddingRight = 8;
-            element.style.paddingTop = element.style.paddingBottom = 4;
-            element.style.borderTopLeftRadius = element.style.borderTopRightRadius = element.style.borderBottomLeftRadius = element.style.borderBottomRightRadius = 4;
-        }
-
-        internal static void Card(VisualElement element)
-        {
-            element.style.backgroundColor = EditorGUIUtility.isProSkin ? new Color(0.19f, 0.19f, 0.19f) : new Color(0.89f, 0.89f, 0.89f);
-            element.style.paddingTop = element.style.paddingBottom = 16;
-            element.style.paddingLeft = element.style.paddingRight = 16;
-            element.style.marginTop = 12;
-            element.style.borderTopLeftRadius = element.style.borderTopRightRadius = element.style.borderBottomLeftRadius = element.style.borderBottomRightRadius = 6;
         }
     }
 }

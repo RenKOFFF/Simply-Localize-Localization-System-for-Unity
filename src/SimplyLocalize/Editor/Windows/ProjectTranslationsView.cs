@@ -41,11 +41,11 @@ namespace SimplyLocalize.Editor.Windows
         private string returnSet, returnEntry;
         private Label listHeading;
         private HashSet<TranslationTableLibrary.Table> scopedTables;
-        private ScrollView details;
+        private EntryEditorPane pane;
+        private ScrollView details => pane.Details;
         private HelpBox message;
         private string selected, pendingKey, editError;
         private string originalDescription, pendingDescription;
-        private Button save;
         private readonly List<TextField> translationFields = new();
         private readonly Dictionary<string, Label> translationHints = new();
         private bool disposed;
@@ -71,7 +71,7 @@ namespace SimplyLocalize.Editor.Windows
             if (edit == null || data == null || snapshot.Values.Any(v => !data.Languages.Contains(v.Language)))
             {
                 CloseEdit(); blockedDraft = snapshot.Copy();
-                details.Clear(); details.Add(new ProjectDraftRecoveryView(blockedDraft, "The entry or its source is no longer available for editing.", RetryDraft, () => Reload(true)));
+                details.Clear(); details.Add(new ProjectDraftRecoveryView(blockedDraft, "The entry or its source is no longer available for editing.", RetryDraft, DiscardCurrent));
                 DraftChanged?.Invoke(); return;
             }
             restoredBaseline = snapshot.Baseline; pendingKey = snapshot.Key; pendingDescription = snapshot.Description;
@@ -119,16 +119,26 @@ namespace SimplyLocalize.Editor.Windows
                 var cell = draft.Values.FirstOrDefault(v => v.Language == language);
                 return cell == null ? saved : cell.Removed ? null : cell.Text;
             };
-            listHeading = LanguagePickerStyle.Heading("Keys");
+            listHeading = LocalizationEditorStyle.Heading("Keys");
             left.Add(listHeading); left.Add(browser);
             browser.SearchToggled = SearchToggled;
             library.Changed += ChangeScope;
             newTable = new PopupField<TranslationTableLibrary.Table>("Table",
                 new List<TranslationTableLibrary.Table> { null }, 0, TableLabel, TableLabel) { name = "newKeyTable" };
-            left.Add(newTable);
-            var key = new TextField { name = "newTextKey", tooltip = "New text key in the selected set" }; left.Add(key);
-            left.Add(new Button(() => AddFromLibrary(key.value)) { text = "Add key", name = "addTextKey" }); split.Add(left);
-            details = new ScrollView { name = "textDetails", style = { flexGrow = 1, minWidth = 280, paddingLeft = 16, paddingRight = 16, paddingTop = 12 } }; split.Add(details);
+            split.Add(left);
+            pane = new EntryEditorPane(LocalizationEntryKind.Text, () => SaveChanges(), DiscardCurrent, left, AddFromLibrary, newTable);
+            split.Add(pane);
+        }
+
+        private void DiscardCurrent()
+        {
+            if (parked.Count == 0) { Reload(true); return; }
+            // Reload(true) would also drop drafts in other tables and search results.
+            if (!CurrentPending) return;
+            CloseEdit();
+            if (selected == null) { ShowError(null); ClearSelection(null); return; }
+            SelectEntry(selected);
+            UpdateSave();
         }
         private static string TableLabel(TranslationTableLibrary.Table table) => table?.Path ?? "Choose a table";
 
@@ -172,8 +182,7 @@ namespace SimplyLocalize.Editor.Windows
             CloseEdit(); selected = null; browser.Select(null); details.Clear();
             if (targetSet != null && targetSet != setId) { setId = targetSet; SelectedSetChanged?.Invoke(setId); }
             UpdateLibraryControls();
-            details.Add(new Label("Select a key or add a new key to this table."));
-            if (parked.Count > 0) details.Add(new Button(() => SaveChanges()) { text = "Save changes" });
+            pane.ShowPrompt(browser.FirstInScope == null);
             UpdateSave();
         }
 
@@ -197,10 +206,10 @@ namespace SimplyLocalize.Editor.Windows
             UpdateLibraryControls();
         }
 
-        private void AddFromLibrary(string key)
+        private bool AddFromLibrary(string key)
         {
             if (newTable.choices.Count > 2 && newTable.value == null)
-            { ShowError("Choose the table for the new key."); return; }
+            { ShowError("Choose the table for the new key."); return false; }
             var target = library.Library.Tables.Count > 1 ? library.Scope?.Table ?? newTable.value : null;
             if (AddEntry(key, target))
             {
@@ -214,7 +223,9 @@ namespace SimplyLocalize.Editor.Windows
                     library.Pick(scope);
                     OpenResult(target.SetId, id, null);
                 }
+                return true;
             }
+            return false;
         }
 
         /// <summary>Returns false on Cancel or a failed Save. Discard is an explicit user choice.</summary>
@@ -297,11 +308,16 @@ namespace SimplyLocalize.Editor.Windows
                 !browser.Searching && origins.Contains(library.Scope?.Table) ? library.Scope.Table : null;
             foreach (string code in data.Languages)
             {
-                var card = new VisualElement(); LanguagePickerStyle.Card(card);
-                card.Add(LanguagePickerStyle.Heading(config.Languages.Single(l => l.Code == code).DisplayName + " · " + code));
+                var card = new VisualElement(); LocalizationEditorStyle.CompactCard(card);
+                var header = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, marginBottom = 4 } };
+                var language = LocalizationEditorStyle.Heading(config.Languages.Single(l => l.Code == code).DisplayName + " · " + code);
+                language.style.whiteSpace = WhiteSpace.Normal;
+                language.style.flexGrow = 1;
+                header.Add(language);
+                card.Add(header);
                 bool exists = data.TryGetDirect(selected, code, out var direct);
                 var value = new TextField { name = "translation_" + code, value = values.TryGetValue(code, out var pending) ? pending ?? "" : direct?.Value ?? "", multiline = true };
-                value.style.height = 72;
+                value.style.height = 56;
                 value.style.flexShrink = 0;
                 value.style.whiteSpace = WhiteSpace.Normal;
 #if UNITY_2022_3_OR_NEWER
@@ -320,7 +336,10 @@ namespace SimplyLocalize.Editor.Windows
                 card.Add(value);
                 var hint = new Label { name = "translationFallback_" + code, enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } };
                 translationHints.Add(code, hint); card.Add(hint);
-                var sourceInfo = new Foldout { text = "Source details", value = false };
+                var sourceInfo = new VisualElement { style = { display = DisplayStyle.None, marginTop = 6 } };
+                var sourceToggle = new Foldout { name = "translationSource_" + code, text = "Source", value = false };
+                sourceToggle.style.flexShrink = 0;
+                sourceToggle.RegisterValueChangedCallback(e => sourceInfo.style.display = e.newValue ? DisplayStyle.Flex : DisplayStyle.None);
                 sourceInfo.Add(new Label(exists ? direct.Source.ProviderId + ": " + direct.Source.Address : "No direct translation")
                     { name = "translationOrigin_" + code, style = { whiteSpace = WhiteSpace.Normal } });
                 var sources = config.Sets.Single(s => s.Id == setId).Sources.FirstOrDefault(s => s.Language == code)?.Sources
@@ -332,10 +351,10 @@ namespace SimplyLocalize.Editor.Windows
                     string fullPath = direct.AssetPath ?? direct.Source.Address;
                     int start = fullPath.IndexOf("/" + code + "/", StringComparison.Ordinal);
                     string displayPath = start >= 0 ? fullPath.Substring(start + 1) : fullPath;
-                    card.Insert(1, new Label(displayPath)
+                    header.Add(new Label(displayPath)
                     {
                         name = "translationFile_" + code, tooltip = fullPath, enableRichText = false,
-                        style = { fontSize = 11, opacity = 0.8f, whiteSpace = WhiteSpace.Normal }
+                        style = { opacity = 0.85f, overflow = Overflow.Hidden, textOverflow = TextOverflow.Ellipsis, marginRight = 10, minWidth = 0, maxWidth = Length.Percent(45) }
                     });
                 }
                 bool needsChoice = preferred != null && !preferred.Addresses.ContainsKey(code) && sources.Count == 1;
@@ -356,13 +375,13 @@ namespace SimplyLocalize.Editor.Windows
                     var remove = new Button(() => { values[code] = null; value.SetValueWithoutNotify(""); RefreshTranslationHints(); UpdateSave(); }) { text = "Delete value from source", name = "removeTranslation_" + code };
                     remove.SetEnabled(edit != null); sourceInfo.Add(remove);
                 }
+                header.Add(sourceToggle);
                 card.Add(sourceInfo); details.Add(card);
             }
             RefreshTranslationHints();
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 12 } };
-            save = new Button(() => SaveChanges()) { text = "Save changes", name = "saveText" }; LanguagePickerStyle.Primary(save); actions.Add(save);
-            actions.Add(new Button(() => Reload(true)) { text = "Discard changes", name = "discardText" }); details.Add(actions); UpdateSave();
+            UpdateSave();
             var management = new Foldout { text = "Move or remove entry", name = "manageText", value = false };
+            management.style.marginTop = 8;
             management.Add(new ProjectEntryMovePicker(config, setId, LocalizationSourceKind.TextTable, "Text", (target, addresses) => MoveEntry(target, addresses)));
             management.Add(new Button(() =>
             {
@@ -402,7 +421,8 @@ namespace SimplyLocalize.Editor.Windows
             int next = translationFields.IndexOf(field) + (evt.shiftKey ? -1 : 1);
             VisualElement target;
             if (next < 0) target = details.Q<TextField>("entryDescription");
-            else if (next == translationFields.Count) target = save.enabledInHierarchy ? save : details.Q<Button>("discardText");
+            else if (next == translationFields.Count && pane.Save.enabledInHierarchy) { pane.Save.Focus(); return; }
+            else if (next == translationFields.Count) target = details.Q<TextField>("entryKey");
             else target = translationFields[next];
             target.Focus();
             details.ScrollTo(target);
@@ -485,9 +505,10 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void ShowEmpty()
         {
-            details.Clear(); details.Add(new Label("Select a key to view its translations, or add a new key."));
+            details.Clear();
+            UpdateSave();
             var unregistered = data.Languages.SelectMany(data.GetUnregistered).GroupBy(c => c.Key).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
-            if (unregistered.Length == 0) return;
+            if (unregistered.Length == 0) { pane.ShowPrompt(browser.FirstInScope == null); return; }
             details.Add(new HelpBox("These keys exist in source files but are not registered in this set. They are ignored by runtime until registered.", HelpBoxMessageType.Info));
             var extras = new ListView(unregistered, 28, () => new Button(), (element, index) =>
             {
@@ -495,10 +516,20 @@ namespace SimplyLocalize.Editor.Windows
                 button.clickable = new Clickable(() => AddEntry(key));
             }) { name = "unregisteredText" }; extras.style.height = 200; details.Add(extras);
         }
-        private void UpdateSave() { save?.SetEnabled(HasPendingChanges); browser?.DraftChanged(); DraftChanged?.Invoke(); }
+        private void UpdateSave()
+        {
+            pane.SetActions(blockedDraft == null && (edit != null || parked.Count > 0), CurrentPending, parked.Count);
+            browser?.DraftChanged(); DraftChanged?.Invoke();
+        }
         private void ShowError(string error) { message.text = error ?? ""; message.style.display = string.IsNullOrEmpty(error) ? DisplayStyle.None : DisplayStyle.Flex; }
         private void OnHistory() { if (HasPendingChanges) ShowError("History changed while this edit was open. Discard and reload before saving."); else Reload(); }
-        private void CloseEdit() { edit?.Dispose(); edit = null; values.Clear(); destinations.Clear(); editError = null; restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null; }
+        private void CloseEdit()
+        {
+            if (!disposed) pane.RestoreSidebar();
+            pane.SetActions(false, false);
+            edit?.Dispose(); edit = null; values.Clear(); destinations.Clear(); editError = null;
+            restoredBaseline = null; blockedDraft?.Dispose(); blockedDraft = null;
+        }
         public void Dispose() { if (disposed) return; disposed = true; LocalizationProjectUndo.Changed -= OnHistory; ClearParked(); CloseEdit(); }
     }
 }

@@ -80,6 +80,56 @@ namespace SimplyLocalize.Tests
             provider.RedirectSecond = null; yield return Done(runtime.ReloadAsync());
             Assert.That(runtime.Get("other"), Is.EqualTo("Other"));
         }
+        [UnityTest] public IEnumerator DuplicateInOneJsonFileKeepsThePreviousTranslationAndIdentifiesTheFile()
+        {
+            var runtime = Runtime();
+            yield return Done(runtime.InitializeAsync());
+            var before = runtime.GetChannel();
+            string path = root + "/Resources/" + address + "/same.json";
+            File.WriteAllText(path, "{\"translations\":{\"other\":\"first\",\"\\u006fther\":\"second\"}}");
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            provider.RedirectSecond = address + "/same";
+            var failed = runtime.ReloadAsync();
+            yield return Done(failed, false);
+            StringAssert.Contains("Duplicate JSON key 'other'", failed.Exception.ToString());
+            StringAssert.Contains(address + "/same", failed.Exception.ToString());
+            Assert.AreSame(before, runtime.GetChannel());
+            Assert.AreEqual("Other", runtime.Get("other"));
+        }
+
+        [TestCase("")]
+        [TestCase("{}")]
+        [TestCase("{\"translations\":null}")]
+        [TestCase("{\"translations\":{}} trailing")]
+        [TestCase("{\"translations\":{},\"translations\":{}}")]
+        [TestCase("{\"translations\":{\"x\":[]}}")]
+        [TestCase("{\"translations\":{\"x\":\"\\q\"}}")]
+        [TestCase("{\"translations\":{\"x\":\"a\nb\"}}")]
+        [TestCase("{\"translations\":{\"x\":01}}")]
+        [TestCase("{\"translations\":{\"x\":1.}}")]
+        [TestCase("{\"translations\":{\"x\":+1}}")]
+        [TestCase("{\"translations\":{\"x\":1e9999}}")]
+        [TestCase("{\"translations\":{\"x\":9223372036854775808}}")]
+        [TestCase("{\"translations\":{}}\u00a0")]
+        [TestCase("{\"translations\":{\"x\":tru")]
+        public void MalformedTableIsNeverTreatedAsAnEmptyTranslation(string json)
+        {
+            Assert.Throws<FormatException>(() => SimplyLocalize.Data.LocalizationFileParser.Parse(json));
+        }
+
+        [Test]
+        public void ScalarValuesAndMetadataAreSupportedButNestingIsBounded()
+        {
+            string json = "{\"translations\":{\"x\":1.25,\"X\":true,\"blank\":\"\",\"missing\":null},\"extra\":[1,null,{\"x\":2}]}";
+            var values = SimplyLocalize.Data.LocalizationFileParser.Parse(json);
+            Assert.AreEqual("1.25", values["x"]);
+            Assert.AreEqual("True", values["X"]);
+            Assert.AreEqual("", values["blank"]);
+            Assert.IsFalse(values.ContainsKey("missing"));
+            string deep = "{\"translations\":{},\"extra\":" + new string('[', 70) + "0" + new string(']', 70) + "}";
+            Assert.Throws<FormatException>(() => SimplyLocalize.Data.LocalizationFileParser.Parse(deep));
+        }
+
         [UnityTest] public IEnumerator MissingBrokenAndWrongTypeReplacementPreserveActiveData()
         {
             var runtime = Runtime(); yield return Done(runtime.InitializeAsync()); var before = runtime.GetChannel();

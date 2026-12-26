@@ -48,12 +48,35 @@ namespace SimplyLocalize.Tests
         }
         [Test] public void CreateBuildsAddressBackedAppearanceAndShowsDisabledOverrideFields()
         {
+            Assert.IsFalse(Field<Foldout>("appearanceConnection").value);
+            Assert.IsFalse(Field<Foldout>("appearanceCustomProvider").value);
             var selected = Selection.activeObject; Click("createAppearance"); string path = AppearancePath("en");
             Assert.That(File.Exists(path), Is.True); Assert.That(path, Does.EndWith("/SimplyLocalize/Appearance/en.asset"));
             Assert.That(Field<ObjectField>("primaryFont"), Is.Not.Null); Assert.That(Field<ObjectField>("primaryFont").enabledInHierarchy, Is.False);
             Assert.That(Field<Toggle>("overrideFont").enabledInHierarchy, Is.True); Assert.That(view.HasPendingChanges, Is.False);
             Assert.That(AssetDatabase.GetDependencies(AssetDatabase.GetAssetPath(config), true), Does.Not.Contain(path));
             Assert.That(Selection.activeObject, Is.SameAs(selected));
+        }
+        [Test] public void SaveAndDiscardFollowTheAppearanceDraft()
+        {
+            Click("createAppearance");
+            void ExpectActions(bool enabled)
+            {
+                var save = Field<Button>("saveAppearance");
+                var discard = Field<Button>("discardAppearance");
+                Assert.That(save.enabledInHierarchy, Is.EqualTo(enabled));
+                Assert.That(discard.enabledInHierarchy, Is.EqualTo(enabled));
+                Assert.That(discard.style.height, Is.EqualTo(save.style.height));
+            }
+            ExpectActions(false);
+            Field<Toggle>("overrideSpacing").value = true;
+            ExpectActions(true);
+            Click("discardAppearance");
+            Assert.IsFalse(Field<Toggle>("overrideSpacing").value);
+            ExpectActions(false);
+            Field<Toggle>("overrideTypography").value = true;
+            Click("saveAppearance");
+            ExpectActions(false);
         }
         [Test] public void OverrideDraftSavesExplicitlyAndUndoUpdatesWindow()
         {
@@ -87,12 +110,14 @@ namespace SimplyLocalize.Tests
         [Test] public void DisconnectKeepsSharedFileAndAnotherLanguagesConnection()
         {
             Click("createAppearance"); Share(); Open(); string path = AppearancePath("ru"); byte[] bytes = File.ReadAllBytes(path);
+            Field<Foldout>("appearanceConnection").value = true;
             Click("disconnectAppearance"); Assert.That(config.Languages[0].Appearance, Is.Null); Assert.That(AppearancePath("ru"), Is.EqualTo(path));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes)); Undo.PerformUndo(); Assert.That(AppearancePath("en"), Is.EqualTo(path));
         }
         [Test] public void NonResourcesConnectionFailsInlineWithoutChangingConfig()
         {
             var asset = ScriptableObject.CreateInstance<LocalizationAppearance>(); AssetDatabase.CreateAsset(asset, root + "/OutsideResources.asset"); AssetDatabase.SaveAssetIfDirty(asset);
+            Field<Foldout>("appearanceConnection").value = true;
             Field<ObjectField>("appearanceAsset").value = asset; Click("connectAppearance");
             Assert.That(config.Languages[0].Appearance, Is.Null); Assert.That(Field<HelpBox>("appearanceMessage").text, Does.Contain("Resources"));
         }

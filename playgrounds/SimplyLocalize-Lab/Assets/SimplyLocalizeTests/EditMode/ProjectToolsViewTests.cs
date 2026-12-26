@@ -58,6 +58,35 @@ namespace SimplyLocalize.Tests
             view.ClearPreview();
             Assert.That(Field<Label>("csvSummary").style.display.value, Is.EqualTo(DisplayStyle.None));
         }
+        [Test] public void CsvReviewHighlightsOnlyTheNextActionAcrossRecoveryAndCancellation()
+        {
+            var review = Field<VisualElement>("csvReview");
+            var import = Field<Button>("csvImport");
+            var apply = review.Q<Button>("csvApply");
+            var rebuild = review.Q<Button>("csvRebuild");
+            var primary = new Button();
+            LocalizationEditorStyle.Primary(primary);
+            void ExpectPrimary(Button expected)
+            {
+                foreach (var button in new[] { import, apply, rebuild })
+                    Assert.That(button.style.backgroundColor == primary.style.backgroundColor, Is.EqualTo(button == expected), button.name);
+            }
+
+            Field<ToolbarToggle>("csvMode").value = true;
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.None));
+            ExpectPrimary(import);
+            Assert.That(view.PreviewCsv("Key,en\nhello,Updated\n"), Is.True);
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            ExpectPrimary(apply);
+            view.RestoreState(view.CaptureState());
+            ExpectPrimary(rebuild);
+            Click("csvRebuild");
+            ExpectPrimary(apply);
+            Click("csvCancel");
+            Assert.That(review.style.display.value, Is.EqualTo(DisplayStyle.None));
+            ExpectPrimary(import);
+        }
+
         [Test] public void PreviewAndApplyButtonSaveNotesTranslationsAndLanguagesInOneUndo()
         {
             byte[] before = File.ReadAllBytes(source);
@@ -81,6 +110,8 @@ namespace SimplyLocalize.Tests
             Assert.That(row.Before, Is.EqualTo("Hello"));
             Field<TextField>("csvFileFilter").value = "absent.json";
             Assert.That(list.itemsSource.Count, Is.Zero);
+            Assert.That(Field<Label>("csvMatchCount").text, Does.Contain("0 of " + view.Preview.Changes.Count));
+            Assert.That(Field<Button>("csvApply").text, Does.Contain("(" + view.Preview.Changes.Count + ")"));
             Assert.That(view.ApplyPreview(), Is.True);
             Assert.That(File.ReadAllText(source), Does.Contain("Other"));
         }

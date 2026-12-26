@@ -86,7 +86,7 @@ namespace SimplyLocalize.Editor.Data
                     foreach (var source in sources.Sources.Where(s => s.Kind == LocalizationSourceKind.TextTable))
                     {
                         // Copy routing metadata so later config edits cannot retarget this snapshot.
-                        var address = new LocalizationSourceReference(source.ProviderId, source.Address, source.Kind);
+                        var address = source.Copy();
                         LocalizationEditorTextSource data;
                         try { data = reader.Read(address) ?? throw new InvalidOperationException("Reader returned no data."); }
                         catch (Exception error)
@@ -152,9 +152,10 @@ namespace SimplyLocalize.Editor.Data
     public sealed class ResourcesEditorTextReader : ILocalizationEditorTextReader
     {
         private readonly Dictionary<string, string[]> paths;
+        internal bool HasAddress(string address) => paths.ContainsKey(address);
         public ResourcesEditorTextReader()
         {
-            paths = AssetDatabase.GetAllAssetPaths().Where(p => !AssetDatabase.IsValidFolder(p))
+            paths = AssetDatabase.GetAllAssetPaths().Where(p => p.IndexOf("/Resources/", StringComparison.Ordinal) >= 0 && !AssetDatabase.IsValidFolder(p))
                 .Select(p => new { Path = p, Address = ResourceAddress(p) }).Where(p => p.Address != null)
                 .GroupBy(p => p.Address, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.Select(p => p.Path).OrderBy(p => p, StringComparer.Ordinal).ToArray(), StringComparer.OrdinalIgnoreCase);
@@ -162,9 +163,15 @@ namespace SimplyLocalize.Editor.Data
         public LocalizationEditorTextSource Read(LocalizationSourceReference source)
         {
             string path = ResolveAssetPath(source);
+            return ReadFile(path);
+        }
+        internal static LocalizationEditorTextSource ReadFile(string path)
+        {
             string json = EditorTextEncoding.Decode(File.ReadAllBytes(ResolveFilePath(path)), path, out _, out _);
             EditorTranslationJson.Read(json, path);
-            return new LocalizationEditorTextSource(LocalizationFileParser.Parse(json), path);
+            try { return new LocalizationEditorTextSource(LocalizationFileParser.Parse(json), path); }
+            catch (Exception ex) when (ex is FormatException || ex is OverflowException)
+            { throw new FormatException("Invalid translation file '" + path + "': " + ex.Message, ex); }
         }
         /// <summary>Packages/... is an AssetDatabase address, not necessarily a physical project directory.</summary>
         public static string ResolveFilePath(string assetPath)
@@ -179,7 +186,8 @@ namespace SimplyLocalize.Editor.Data
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (source.Kind != LocalizationSourceKind.TextTable) throw new ArgumentException("Expected a text table source.", nameof(source));
-            return ResolveSourceAssetPath(source);
+            return source.ProviderId == LocalizationSourceReference.AddressablesProvider
+                ? LocalizationEditorReaders.ResolveWritableTable(source) : ResolveSourceAssetPath(source);
         }
         /// <summary>Resolves an exact Resources source without loading its assets or their dependencies.</summary>
         public string ResolveSourceAssetPath(LocalizationSourceReference source)

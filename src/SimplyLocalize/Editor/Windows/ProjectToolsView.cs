@@ -18,12 +18,13 @@ namespace SimplyLocalize.Editor.Windows
         private readonly Action changed;
         private ProjectCsvImportPlan plan;
         private readonly Toggle clearEmpty, includeSources;
-        private readonly Label summary;
+        private readonly Label reviewHeading, summary;
         private readonly HelpBox status, shared;
         private readonly ListView changes;
         private readonly TextField detail;
-        private readonly Button apply;
-        private readonly VisualElement filters, csvActions;
+        private readonly Button import, apply, rebuild;
+        private readonly Foldout recovered;
+        private readonly VisualElement review, filters, csvActions;
         private readonly VisualElement csv = new() { name = "csvTools" };
         private readonly GoogleSheetsView sheets;
         private readonly ToolbarToggle sheetsTab = new() { text = "Google Sheets", name = "sheetsMode" };
@@ -47,11 +48,9 @@ namespace SimplyLocalize.Editor.Windows
             if (state.Pending)
             {
                 pendingCsv = state.Csv; recoveredPreview = true;
-                summary.style.display = DisplayStyle.Flex;
                 summary.text = "Import input restored. Rebuild and review the preview before applying.";
-                this.Q<Button>("csvRebuild").style.display = DisplayStyle.Flex;
                 this.Q<TextField>("csvRecoveredInput").SetValueWithoutNotify(pendingCsv);
-                this.Q<Foldout>("csvRecovered").style.display = DisplayStyle.Flex;
+                UpdateReview();
             }
             DraftChanged?.Invoke();
         }
@@ -61,52 +60,70 @@ namespace SimplyLocalize.Editor.Windows
             this.channelId = channelId ?? config.MainChannelId; this.setId = setId ?? config.Channels.Single(c => c.Id == this.channelId).DefaultSetId; this.changed = changed;
             name = "projectTools"; style.flexGrow = 1;
             horizontalScrollerVisibility = ScrollerVisibility.Hidden;
-            var toolbar = new Toolbar();
-            toolbar.Add(sheetsTab); toolbar.Add(csvTab); Add(toolbar);
+            var toolbar = new Toolbar { style = { flexShrink = 0 } };
+            toolbar.Add(sheetsTab); toolbar.Add(csvTab);
+            // Keep the mode switch above the scrolling content, even during a long import preview.
+            hierarchy.Insert(0, toolbar);
             sheetsTab.RegisterValueChangedCallback(_ => SelectMode(false));
             csvTab.RegisterValueChangedCallback(_ => SelectMode(true));
             sheets = new GoogleSheetsView(config, this.channelId, this.setId, changed);
             foreach (var page in new VisualElement[] { sheets, csv })
             {
-                page.style.maxWidth = page == sheets ? 880 : 760;
-                page.style.paddingLeft = page.style.paddingRight = 12;
-                page.style.paddingTop = 12;
+                page.style.maxWidth = LocalizationEditorStyle.ContentWidth + 2 * LocalizationEditorStyle.Inset;
+                page.style.paddingLeft = page.style.paddingRight = LocalizationEditorStyle.Inset;
+                page.style.paddingTop = LocalizationEditorStyle.Gap;
                 Add(page);
             }
             var csvCard = new VisualElement();
-            LanguagePickerStyle.Card(csvCard); csv.Add(csvCard);
-            csvCard.Add(LanguagePickerStyle.Heading("CSV import / export"));
-            csvCard.Add(new Label("Review changes before importing, or export the saved translations.") { style = { whiteSpace = WhiteSpace.Normal, marginTop = 4 } });
-            clearEmpty = new Toggle("Clear values for empty CSV cells") { name = "csvClearEmpty" };
+            LocalizationEditorStyle.Card(csvCard); csv.Add(csvCard);
+            csvCard.style.marginTop = 0;
+            csvCard.Add(LocalizationEditorStyle.Heading("CSV import and export"));
+            clearEmpty = new Toggle { name = "csvClearEmpty", text = "Clear translations for empty cells",
+                tooltip = "By default, empty CSV cells keep existing translations. Changing this option resets the preview." };
             clearEmpty.RegisterValueChangedCallback(_ => { if (plan != null) { ClearPreview(); ShowError("Empty-cell policy changed. Prepare a new preview."); } });
-            includeSources = new Toggle("Include source-address columns in export") { name = "csvIncludeSources", tooltip = "Useful for explicit destinations when a language has multiple text tables." };
-            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, marginTop = 8 } };
-            var import = new Button(() =>
+            includeSources = new Toggle { text = "Include source addresses", name = "csvIncludeSources", tooltip = "Useful for explicit destinations when a language has multiple text tables." };
+            void AddCommand(Button command, Toggle option)
+            {
+                var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, flexWrap = Wrap.Wrap, marginTop = 8 } };
+                command.style.width = 134; command.style.height = 28;
+                option.style.flexGrow = 1;
+                row.Add(option); row.Add(command); csvCard.Add(row);
+            }
+            import = new Button(() =>
             {
                 string path = EditorUtility.OpenFilePanel("Import CSV", "", "csv"); if (path.Length == 0) return;
                 PreviewFile(path);
-            }) { text = "Import CSV", name = "csvImport" };
-            LanguagePickerStyle.Primary(import); actions.Add(import);
-            actions.Add(new Button(() => { string path = EditorUtility.SaveFilePanel("Export localization CSV", "", "translations.csv", "csv"); if (path.Length > 0) ExportFile(path); }) { text = "Export CSV", name = "csvExport" });
-            csvCard.Add(actions);
-            var options = new Foldout { text = "CSV options", value = false, style = { marginTop = 6 } };
-            options.Add(clearEmpty); options.Add(includeSources); csvCard.Add(options);
-            status = new HelpBox("", HelpBoxMessageType.Error) { name = "csvStatus" }; status.style.display = DisplayStyle.None; csv.Add(status);
-            summary = new Label() { name = "csvSummary", style = { whiteSpace = WhiteSpace.Normal, marginTop = 12 } }; csv.Add(summary);
-            shared = new HelpBox("", HelpBoxMessageType.Warning) { name = "csvSharedSources" }; shared.style.display = DisplayStyle.None; csv.Add(shared);
-            filters = new VisualElement { name = "csvFilters" };
+            }) { text = "Preview import…", name = "csvImport", tooltip = "Review the CSV before applying changes." };
+            AddCommand(import, clearEmpty);
+            AddCommand(new Button(() => { string path = EditorUtility.SaveFilePanel("Export localization CSV", "", "translations.csv", "csv"); if (path.Length > 0) ExportFile(path); })
+                { text = "Export CSV…", name = "csvExport", tooltip = "Export saved translations without applying the preview." }, includeSources);
+            status = new HelpBox("", HelpBoxMessageType.Error) { name = "csvStatus", style = { marginTop = 8 } }; csvCard.Add(status);
+            review = new VisualElement { name = "csvReview" };
+            LocalizationEditorStyle.Card(review); csv.Add(review);
+            reviewHeading = LocalizationEditorStyle.Heading("Import preview");
+            var header = LocalizationEditorStyle.Header(reviewHeading);
+            review.Add(header);
+            summary = new Label { name = "csvSummary", enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } }; review.Add(summary);
+            shared = new HelpBox("", HelpBoxMessageType.Warning) { name = "csvSharedSources", style = { marginTop = 8 } }; review.Add(shared);
+            filters = new VisualElement { name = "csvFilters", style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, marginTop = 12, marginBottom = 8 } };
             keyFilter = new TextField("Key contains") { name = "csvKeyFilter" };
             fileFilter = new TextField("File contains") { name = "csvFileFilter" };
             languageFilter = new DropdownField("Language", new List<string> { "All" }, 0) { name = "csvLanguageFilter" };
             kindFilter = new DropdownField("Change", new List<string> { "All" }, 0) { name = "csvKindFilter" };
             foreach (var field in new BaseField<string>[] { keyFilter, fileFilter, languageFilter, kindFilter })
             {
+                field.style.flexGrow = 1; field.style.flexBasis = Length.Percent(48); field.style.minWidth = 250;
+                field.labelElement.style.minWidth = 0; field.labelElement.style.width = 86;
                 filters.Add(field);
                 field.RegisterValueChangedCallback(_ => FilterChanges());
             }
-            matchCount = new Label(); filters.Add(matchCount);
-            filters.style.display = DisplayStyle.None; csv.Add(filters);
-            detail = new TextField() { name = "csvChangeDetail", multiline = true, isReadOnly = true }; detail.style.height = 110;
+            matchCount = new Label { name = "csvMatchCount", style = { flexBasis = Length.Percent(100), marginTop = 4, whiteSpace = WhiteSpace.Normal } }; filters.Add(matchCount);
+            review.Add(filters);
+            detail = new TextField { name = "csvChangeDetail", multiline = true, isReadOnly = true };
+            detail.style.height = 88; detail.style.marginTop = 8;
+#if UNITY_2022_3_OR_NEWER
+            detail.verticalScrollerVisibility = ScrollerVisibility.Auto;
+#endif
             changes = new ListView { name = "csvChanges", fixedItemHeight = 28, virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
                 makeItem = () => new Label { enableRichText = false }, bindItem = (element, index) =>
                 { var change = (ProjectCsvChange)changes.itemsSource[index];
@@ -118,22 +135,41 @@ namespace SimplyLocalize.Editor.Windows
                 var change = selection.FirstOrDefault() as ProjectCsvChange;
                 detail.style.display = change == null ? DisplayStyle.None : DisplayStyle.Flex;
                 detail.SetValueWithoutNotify(change == null ? "" : Describe(change));
-            }); csv.Add(changes); csv.Add(detail);
-            csvActions = new VisualElement { style = { flexDirection = FlexDirection.Row } };
-            apply = new Button(() => ApplyPreview()) { text = "Apply all changes", name = "csvApply" }; LanguagePickerStyle.Primary(apply); apply.SetEnabled(false); csvActions.Add(apply);
-            csvActions.Add(new Button(ClearPreview) { text = "Cancel preview", name = "csvCancel" }); csv.Add(csvActions);
-            var recovered = new Foldout { name = "csvRecovered", text = "Recovered CSV input" }; recovered.style.display = DisplayStyle.None;
-            recovered.Add(new TextField { name = "csvRecoveredInput", multiline = true, isReadOnly = true }); csv.Add(recovered);
-            var rebuild = new Button(() => PreviewWithProgress(pendingCsv)) { name = "csvRebuild", text = "Rebuild import preview" }; rebuild.style.display = DisplayStyle.None; csv.Add(rebuild);
+            }); review.Add(changes); review.Add(detail);
+            recovered = new Foldout { name = "csvRecovered", text = "Recovered CSV input", value = false, style = { marginTop = 8 } };
+            recovered.Add(new TextField { name = "csvRecoveredInput", multiline = true, isReadOnly = true }); review.Add(recovered);
+            csvActions = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, flexWrap = Wrap.Wrap } };
+            header.Add(csvActions);
+            apply = new Button(() => ApplyPreview()) { text = "Apply all changes", name = "csvApply" };
+            rebuild = new Button(() => PreviewWithProgress(pendingCsv)) { name = "csvRebuild", text = "Rebuild import preview" };
+            csvActions.Add(new Button(ClearPreview) { text = "Cancel preview", name = "csvCancel", style = { height = 28, marginRight = 8 } });
+            csvActions.Add(apply); csvActions.Add(rebuild);
             // Keep controls readable when the host is short; scroll the page instead of collapsing buttons.
             foreach (var child in contentContainer.Children()) child.style.flexShrink = 0;
             ClearPreview(); SelectMode(false);
             RegisterCallback<DetachFromPanelEvent>(_ => Dispose());
         }
+
+        private void UpdateReview()
+        {
+            bool hasChanges = plan != null && plan.Changes.Count > 0;
+            review.style.display = summary.style.display = string.IsNullOrEmpty(summary.text) ? DisplayStyle.None : DisplayStyle.Flex;
+            reviewHeading.text = recoveredPreview ? "Recovered import" : plan != null ? "Import preview" : "Import complete";
+            filters.style.display = apply.style.display = hasChanges ? DisplayStyle.Flex : DisplayStyle.None;
+            recovered.style.display = rebuild.style.display = recoveredPreview ? DisplayStyle.Flex : DisplayStyle.None;
+            csvActions.style.display = hasChanges || recoveredPreview ? DisplayStyle.Flex : DisplayStyle.None;
+            LocalizationEditorStyle.Primary(import, !apply.enabledSelf && !recoveredPreview);
+            LocalizationEditorStyle.Primary(apply, apply.enabledSelf);
+            LocalizationEditorStyle.Primary(rebuild, recoveredPreview);
+            import.style.height = apply.style.height = 28;
+        }
+
         private void SelectMode(bool showCsv)
         {
             csvTab.SetValueWithoutNotify(showCsv);
             sheetsTab.SetValueWithoutNotify(!showCsv);
+            LocalizationEditorStyle.Subtab(csvTab, showCsv);
+            LocalizationEditorStyle.Subtab(sheetsTab, !showCsv);
             csv.style.display = showCsv ? DisplayStyle.Flex : DisplayStyle.None;
             sheets.style.display = showCsv ? DisplayStyle.None : DisplayStyle.Flex;
         }
@@ -175,18 +211,16 @@ namespace SimplyLocalize.Editor.Windows
             try
             {
                 plan = ProjectCsv.Preview(config, csv, channelId, setId, clearEmpty.value ? CsvEmptyCellPolicy.Clear : CsvEmptyCellPolicy.Skip, null, progress);
-                summary.style.display = DisplayStyle.Flex;
-                summary.text = "Rows: " + plan.RowCount + " · Changes: " + plan.Changes.Count + " · Empty cells skipped: " + plan.SkippedEmptyCells
-                    + (plan.NewLanguages.Count > 0 ? "\nNew languages: " + string.Join(", ", plan.NewLanguages) : "");
-                if (plan.Changes.Count > 0)
+                summary.text = $"Rows: {plan.RowCount} · Changes: {plan.Changes.Count}";
+                if (plan.SkippedEmptyCells > 0) summary.text += " · Empty cells skipped: " + plan.SkippedEmptyCells;
+                if (plan.NewLanguages.Count > 0) summary.text += "\nNew languages: " + string.Join(", ", plan.NewLanguages);
+                if (plan.Changes.Any(c => c.Kind != ProjectCsvChangeKind.Translation))
                     summary.text += "\n" + string.Join(" · ", plan.Changes.GroupBy(c => c.Kind).Select(group => group.Key + ": " + group.Count()));
                 shared.text = string.Join("\n", plan.Warnings); shared.style.display = plan.Warnings.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
                 pendingCsv = csv;
                 languageFilter.choices = new[] { "All" }.Concat(plan.Changes.Select(c => c.Language).Where(code => code != null).Distinct().OrderBy(code => code)).ToList();
                 kindFilter.choices = new[] { "All" }.Concat(plan.Changes.Select(c => c.Kind.ToString()).Distinct().OrderBy(kind => kind)).ToList();
-                filters.style.display = plan.Changes.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-                csvActions.style.display = plan.Changes.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-                FilterChanges(); apply.SetEnabled(plan.Changes.Count > 0); ShowError(null); DraftChanged?.Invoke(); return true;
+                FilterChanges(); apply.SetEnabled(plan.Changes.Count > 0); UpdateReview(); ShowError(null); DraftChanged?.Invoke(); return true;
             }
             catch (Exception failure)
             {
@@ -216,7 +250,10 @@ namespace SimplyLocalize.Editor.Windows
             changes.style.height = 28 * Math.Min(visible.Count, 7) + 2;
             detail.style.display = DisplayStyle.None;
             if (visible.Count > 0) changes.selectedIndex = 0;
-            matchCount.text = visible.Count + " of " + plan.Changes.Count + " changes";
+            bool filtered = visible.Count < plan.Changes.Count;
+            matchCount.text = filtered ? $"Showing {visible.Count} of {plan.Changes.Count} changes. Filters only affect the preview." : "";
+            matchCount.style.display = filtered ? DisplayStyle.Flex : DisplayStyle.None;
+            apply.text = $"Apply all changes ({plan.Changes.Count})";
         }
 
         public bool ApplyPreview()
@@ -224,9 +261,11 @@ namespace SimplyLocalize.Editor.Windows
             if (plan == null) { ShowError("Prepare an import preview first."); return false; }
             try
             {
-                LocalizationProjectUndo.Record(plan.Apply(), "Import localization CSV"); ClearPreview(); summary.style.display = DisplayStyle.Flex; summary.text = "Import saved. Undo restores translations, notes and configuration together."; changed?.Invoke(); return true;
+                LocalizationProjectUndo.Record(plan.Apply(), "Import localization CSV");
+                ClearPreview(); summary.text = "Undo restores translations, notes and configuration together.";
+                UpdateReview(); changed?.Invoke(); return true;
             }
-            catch (Exception failure) { ShowError(failure.Message + " Resolve the conflict and prepare a new preview."); apply.SetEnabled(false); return false; }
+            catch (Exception failure) { ShowError(failure.Message + " Resolve the conflict and prepare a new preview."); apply.SetEnabled(false); UpdateReview(); return false; }
         }
         public bool ExportFile(string path)
         {
@@ -246,14 +285,12 @@ namespace SimplyLocalize.Editor.Windows
         public void ClearPreview()
         {
             plan?.Dispose(); plan = null; changes.itemsSource = new List<ProjectCsvChange>(); changes.Rebuild(); detail.SetValueWithoutNotify("");
-            changes.style.display = detail.style.display = csvActions.style.display = DisplayStyle.None;
-            summary.style.display = DisplayStyle.None; summary.text = ""; shared.style.display = DisplayStyle.None; apply.SetEnabled(false); ShowError(null);
-            filters.style.display = DisplayStyle.None;
+            changes.style.display = detail.style.display = DisplayStyle.None;
+            summary.text = ""; shared.style.display = DisplayStyle.None; apply.SetEnabled(false); ShowError(null);
             keyFilter.SetValueWithoutNotify(""); fileFilter.SetValueWithoutNotify("");
             kindFilter.SetValueWithoutNotify("All"); languageFilter.SetValueWithoutNotify("All");
             pendingCsv = null; recoveredPreview = false;
-            var recovered = this.Q<Foldout>("csvRecovered"); if (recovered != null) recovered.style.display = DisplayStyle.None;
-            var rebuild = this.Q<Button>("csvRebuild"); if (rebuild != null) rebuild.style.display = DisplayStyle.None;
+            UpdateReview();
             DraftChanged?.Invoke();
         }
         private string Describe(ProjectCsvChange change)

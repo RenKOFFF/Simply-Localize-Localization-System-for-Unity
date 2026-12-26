@@ -11,9 +11,10 @@ using Object = UnityEngine.Object;
 namespace SimplyLocalize.Editor
 {
     /// <summary>Project configuration setup used by the window and Editor automation. No dialogs or game runtime changes.</summary>
-    public static class LocalizationProjectAuthoring
+    public static partial class LocalizationProjectAuthoring
     {
         public const string ConfigAssetPath = "Assets/SimplyLocalize/Resources/SimplyLocalizeSettings.asset";
+        private const string DefaultCommonPattern = "SimplyLocalize/Translations/\0/Common";
         public sealed class Result
         {
             public LocalizationProjectConfig Config { get; internal set; }
@@ -78,7 +79,7 @@ namespace SimplyLocalize.Editor
                 throw new ArgumentException("Automatic startup requires the reserved Resources address; disable it for an explicit bootstrap config.");
             if (automaticStartup) ValidateStartupAddress();
             string resourceRoot = ResourceRoot(assetPath);
-            var files = codes.ToDictionary(code => code, code => resourceRoot + "/SimplyLocalize/Translations/" + EditorDataPath.StorageName(code, "lang") + "/Common.json", StringComparer.Ordinal);
+            var files = codes.ToDictionary(code => code, code => CommonPath(resourceRoot, DefaultCommonPattern, code), StringComparer.Ordinal);
             foreach (string file in files.Values) { EditorDataPath.ValidateNewAssetPath(file); LocalizationProjectChange.ValidateWritable(file); Vacant(file); ValidateNewAddress(file); }
             // Validate caller-supplied names before allocating an unsaved Unity object.
             if (displayNames != null)
@@ -130,19 +131,62 @@ namespace SimplyLocalize.Editor
         /// <summary>Adds a project language and makes it available in Main. Independent channels stay explicit.
         /// A simple Resources project also gets a new empty Main text source; external backends keep source setup explicit.</summary>
         public static LocalizationProjectChange AddLanguage(LocalizationProjectConfig config, string language, string displayName = null)
+            => AddLanguage(config, language, displayName, false);
+
+        /// <summary>Opt in to creating or reconnecting a Resources JSON alongside an existing migrated Main/Common table.
+        /// Existing Addressables entries are unchanged. Run the local migration separately to move the new file.</summary>
+        public static LocalizationProjectChange AddLanguage(LocalizationProjectConfig config, string language, string displayName,
+            bool includeCommonJson)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             language = LocalizationLanguageCode.Normalize(language);
             if (config.Languages.Any(l => l.Code == language)) return null;
-            return AddLanguages(config, new[] { language }, string.IsNullOrWhiteSpace(displayName) ? null : new Dictionary<string, string> { [language] = displayName });
+            return AddLanguages(config, new[] { language }, string.IsNullOrWhiteSpace(displayName) ? null :
+                new Dictionary<string, string> { [language] = displayName }, includeCommonJson: includeCommonJson);
         }
+
+        internal static string MigratedCommonPattern(LocalizationProjectConfig config)
+        {
+            var common = config.Sets.FirstOrDefault(s => s.Id == config.MainChannel.DefaultSetId);
+            if (common == null) return null;
+            string pattern = null;
+            bool migrated = false;
+            foreach (var binding in common.Sources)
+            {
+                bool found = false;
+                foreach (var source in binding.Sources.Where(s => s.Kind == LocalizationSourceKind.TextTable))
+                {
+                    if (!source.IsProjectTable || string.IsNullOrEmpty(source.Address)) return null;
+                    if (!source.Address.EndsWith("/Common", StringComparison.Ordinal)) continue;
+                    string candidate = TranslationTableLibrary.AddressPattern(source.Address, binding.Language);
+                    if (found || !candidate.Contains('\0') || pattern != null && pattern != candidate) return null;
+                    found = true;
+                    pattern = candidate;
+                    if (source.ProviderId == LocalizationSourceReference.AddressablesProvider && !string.IsNullOrEmpty(source.AssetGuid))
+                        migrated = true;
+                }
+            }
+            return migrated ? pattern : null;
+        }
+
+        private static string CommonPath(string root, string pattern, string language) =>
+            root + "/" + pattern.Replace("\0", EditorDataPath.StorageName(language, "lang")) + ".json";
+
         private static LocalizationProjectChange AddLanguages(LocalizationProjectConfig config, string[] languages,
-            IReadOnlyDictionary<string, string> names = null, bool changeDefaults = false, string defaultLanguage = null, string fallbackLanguage = null)
+            IReadOnlyDictionary<string, string> names = null, bool changeDefaults = false, string defaultLanguage = null,
+            string fallbackLanguage = null, bool includeCommonJson = false)
         {
             var common = config.Sets.FirstOrDefault(s => s.Id == config.MainChannel.DefaultSetId);
             bool createText = common != null && (common.Sources.Count == 0 || common.Sources.SelectMany(s => s.Sources).Any(s => s.Kind == LocalizationSourceKind.TextTable))
                 && common.Sources.SelectMany(s => s.Sources).Where(s => s.Kind == LocalizationSourceKind.TextTable)
-                .All(s => s.ProviderId == "resources") && (common.Entries.Count == 0 || common.Entries.Any(e => e.Kind == LocalizationEntryKind.Text));
+                .All(s => s.ProviderId == LocalizationSourceReference.ResourcesProvider) && (common.Entries.Count == 0 || common.Entries.Any(e => e.Kind == LocalizationEntryKind.Text));
+            string pattern = DefaultCommonPattern;
+            if (includeCommonJson && !createText)
+            {
+                pattern = MigratedCommonPattern(config) ?? throw new InvalidOperationException(
+                    "Main needs a single migrated Common table with a language folder. Add the language without JSON and connect a source manually.");
+                createText = true;
+            }
             using var edit = new LocalizationProjectEdit(config, createText ? new[] { common.Id } : Array.Empty<string>());
             foreach (string language in languages)
             {
@@ -154,8 +198,20 @@ namespace SimplyLocalize.Editor
                 var draftCommon = createText ? edit.Draft.Sets.Single(s => s.Id == common.Id) : null;
                 if (createText && !draftCommon.Sources.Any(s => s.Language == language && s.Sources.Any(r => r.Kind == LocalizationSourceKind.TextTable)))
                 {
-                    string path = ResourceRoot(AssetDatabase.GetAssetPath(config)) + "/SimplyLocalize/Translations/" + EditorDataPath.StorageName(language, "lang") + "/Common.json";
-                    if (File.Exists(path)) edit.RegisterTextSource(common.Id, language, path);
+                    string path = CommonPath(ResourceRoot(AssetDatabase.GetAssetPath(config)), pattern, language);
+                    LanguageAddition.ValidatePath(path);
+                    if (includeCommonJson)
+                    {
+                        var address = ResourcesEditorTextReader.ResourceAddress(path);
+                        if (address == null || TranslationTableLibrary.AddressPattern(address, language) != pattern)
+                            throw new InvalidOperationException("The new language needs an unambiguous Common address. Choose the source manually.");
+                    }
+                    if (File.Exists(path))
+                    {
+                        // Check exclusive locks before Unity attempts to import a previously unseen file.
+                        using (File.OpenRead(path)) { }
+                        edit.RegisterTextSource(common.Id, language, path);
+                    }
                     else edit.CreateTextSource(common.Id, language, path);
                 }
             }

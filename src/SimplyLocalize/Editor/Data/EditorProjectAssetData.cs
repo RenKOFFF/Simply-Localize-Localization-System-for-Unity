@@ -62,14 +62,14 @@ namespace SimplyLocalize.Editor.Data
             setId ??= channel.DefaultSetId;
             if (!channel.SetIds.Contains(setId)) throw new ArgumentException("Set is not available in this channel.", nameof(setId));
             var set = config.Sets.Single(s => s.Id == setId); var result = new EditorProjectAssetData(channel, set);
-            reader ??= new ResourcesEditorAssetReader(); var registered = new HashSet<string>(result.Entries.Values, StringComparer.Ordinal);
+            reader ??= LocalizationEditorReaders.Assets; var registered = new HashSet<string>(result.Entries.Values, StringComparer.Ordinal);
             foreach (string language in result.Languages)
             {
                 var values = new Dictionary<string, LocalizationEditorAssetCell>(StringComparer.Ordinal);
                 var unregistered = new List<LocalizationEditorAssetCell>();
                 foreach (var source in set.Sources.FirstOrDefault(s => s.Language == language)?.Sources.Where(s => s.Kind == LocalizationSourceKind.AssetTable) ?? Enumerable.Empty<LocalizationSourceReference>())
                 {
-                    var address = new LocalizationSourceReference(source.ProviderId, source.Address, source.Kind);
+                    var address = source.Copy();
                     LocalizationEditorAssetSource table;
                     try { table = reader.Read(address) ?? throw new InvalidOperationException("Reader returned no data."); }
                     catch (Exception failure) { throw new InvalidOperationException("Cannot read " + source.ProviderId + ":" + source.Address + " for " + language + ": " + failure.Message, failure); }
@@ -118,14 +118,7 @@ namespace SimplyLocalize.Editor.Data
         }
         internal static LocalizationEditorAssetSource ReadTable(string path, LocalizationAssetTable table)
         {
-            var values = new Dictionary<string, Object>(StringComparer.Ordinal);
-            foreach (var entry in table.Entries)
-            {
-                if (entry == null || string.IsNullOrEmpty(entry.key)) throw new InvalidOperationException("Empty asset table entry at " + path);
-                if (values.ContainsKey(entry.key)) throw new InvalidOperationException("Duplicate asset key '" + entry.key + "' at " + path);
-                values.Add(entry.key, entry.asset);
-            }
-            return new LocalizationEditorAssetSource(values, path);
+            return new LocalizationEditorAssetSource(table.ReadValidated(path), path);
         }
     }
 }

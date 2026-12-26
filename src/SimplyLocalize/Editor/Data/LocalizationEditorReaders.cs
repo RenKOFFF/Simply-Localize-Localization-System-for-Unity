@@ -36,6 +36,18 @@ namespace SimplyLocalize.Editor.Data
         /// <summary>Rebuilds Resources path indexes and invalidates shared previews. Does not write or unload assets.</summary>
         public static void Invalidate() { ResetResources(); Notify(); }
         internal static void ResetResources() { resourcesText = null; resourcesAssets = null; }
+        // The source browser only needs registrations and paths. Never call a custom reader,
+        // load a table or instantiate its dependencies while building the list.
+        internal static bool HasReader(LocalizationSourceReference source)
+        {
+            if (source.ProviderId == LocalizationSourceReference.ResourcesProvider) return true;
+            if (!readers.TryGetValue(source.ProviderId, out var registration)) return false;
+            return source.Kind == LocalizationSourceKind.TextTable ? registration.Text != null
+                : source.Kind == LocalizationSourceKind.AssetTable ? registration.Assets != null
+                : registration.Appearance != null;
+        }
+        internal static string ResolveResourcePath(LocalizationSourceReference source) =>
+            (resourcesText ??= new ResourcesEditorTextReader()).ResolveSourceAssetPath(source);
         public static IDisposable Register(string providerId, ILocalizationEditorTextReader text = null,
             ILocalizationEditorAssetReader assets = null, Func<LocalizationSourceReference, LocalizationAppearance> appearance = null)
         {
@@ -55,7 +67,7 @@ namespace SimplyLocalize.Editor.Data
         }
         internal static string ResolveWritableTable(LocalizationSourceReference source)
         {
-            if (source.Kind == LocalizationSourceKind.AssetTable && readers.TryGetValue(source.ProviderId, out var registration) && registration.Assets is ILocalizationEditorTableWriter writer)
+            if ((source.Kind == LocalizationSourceKind.AssetTable || source.ProviderId == LocalizationSourceReference.AddressablesProvider) && readers.TryGetValue(source.ProviderId, out var registration) && registration.Assets is ILocalizationEditorTableWriter writer)
                 return writer.ResolveTablePath(source);
             throw new NotSupportedException("Provider '" + source.ProviderId + "' needs its own Editor writer.");
         }

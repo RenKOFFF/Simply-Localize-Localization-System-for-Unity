@@ -26,11 +26,17 @@ namespace SimplyLocalize.Components
         [Tooltip("Invoked when the current language has no matching entry.")]
         private UnityEvent _fallbackEvent;
 
+        private string appliedLanguage;
+        internal override bool ObserveSetChanges => false;
+        internal override bool NeedsChannelRefresh => IsReady && Channel.ResolvedLanguage != appliedLanguage;
+        protected override void ClearLocalizedValue() => appliedLanguage = null;
+
         public override void Refresh()
         {
             if (!IsReady) return;
             string languageCode = Channel.ResolvedLanguage;
             if (string.IsNullOrEmpty(languageCode)) return;
+            appliedLanguage = languageCode;
 
             for (int i = 0; i < _entries.Count; i++)
             {

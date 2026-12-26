@@ -22,13 +22,14 @@ namespace SimplyLocalize.Data
         /// <summary>
         /// Parses a localization JSON file and returns the translations dictionary.
         /// </summary>
+        /// <exception cref="FormatException">Malformed document, duplicate properties,
+        /// unsupported translation values or missing translations object.</exception>
         public static Dictionary<string, string> Parse(string json)
         {
-            if (string.IsNullOrEmpty(json))
-                return new Dictionary<string, string>();
+            if (string.IsNullOrEmpty(json)) throw new FormatException("Empty localization JSON.");
 
             var parser = new JsonTokenizer(json);
-            var root = parser.ParseObject();
+            var root = parser.ParseDocument();
 
             if (root.TryGetValue("translations", out var translationsObj)
                 && translationsObj is Dictionary<string, object> translations)
@@ -39,17 +40,19 @@ namespace SimplyLocalize.Data
                 {
                     if (kvp.Value is string strValue)
                         result[kvp.Key] = strValue;
+                    else if (kvp.Value is Dictionary<string, object> || kvp.Value is List<object>)
+                        throw new FormatException($"Expected a scalar translation for '{kvp.Key}'.");
                     else if (kvp.Value != null)
-                        result[kvp.Key] = kvp.Value.ToString();
+                        result[kvp.Key] = Convert.ToString(kvp.Value, CultureInfo.InvariantCulture);
                 }
 
                 return result;
             }
 
-            return new Dictionary<string, string>();
+            throw new FormatException("Expected a translations object.");
         }
 
-        private class JsonTokenizer
+        private sealed class JsonTokenizer
         {
             private readonly string _json;
             private int _pos;
@@ -60,8 +63,17 @@ namespace SimplyLocalize.Data
                 _pos = 0;
             }
 
-            public Dictionary<string, object> ParseObject()
+            public Dictionary<string, object> ParseDocument()
             {
+                var root = ParseObject(1);
+                SkipWhitespace();
+                if (_pos != _json.Length) throw new FormatException($"Trailing JSON content at position {_pos}.");
+                return root;
+            }
+
+            private Dictionary<string, object> ParseObject(int depth)
+            {
+                if (depth > 64) throw new FormatException("JSON nesting exceeds 64 levels.");
                 SkipWhitespace();
                 Expect('{');
 
@@ -81,8 +93,9 @@ namespace SimplyLocalize.Data
                     SkipWhitespace();
                     Expect(':');
                     SkipWhitespace();
-                    object value = ParseValue();
-                    dict[key] = value;
+                    object value = ParseValue(depth);
+                    if (!dict.TryAdd(key, value))
+                        throw new FormatException($"Duplicate JSON key '{key}' at position {_pos}.");
                     SkipWhitespace();
 
                     if (Peek() == ',')
@@ -99,7 +112,7 @@ namespace SimplyLocalize.Data
                 return dict;
             }
 
-            private object ParseValue()
+            private object ParseValue(int depth)
             {
                 SkipWhitespace();
                 char c = Peek();
@@ -107,8 +120,8 @@ namespace SimplyLocalize.Data
                 return c switch
                 {
                     '"' => ParseString(),
-                    '{' => ParseObject(),
-                    '[' => ParseArray(),
+                    '{' => ParseObject(depth + 1),
+                    '[' => ParseArray(depth + 1),
                     't' or 'f' => ParseBool(),
                     'n' => ParseNull(),
                     _ => ParseNumber()
@@ -118,20 +131,27 @@ namespace SimplyLocalize.Data
             private string ParseString()
             {
                 Expect('"');
-                var sb = new StringBuilder();
+                int start = _pos;
+                StringBuilder sb = null;
 
                 while (_pos < _json.Length)
                 {
                     char c = _json[_pos++];
+                    if (c < ' ') throw new FormatException($"Unescaped control character at position {_pos - 1}.");
 
                     if (c == '"')
-                        return sb.ToString();
+                    {
+                        int length = _pos - start - 1;
+                        return sb == null ? _json.Substring(start, length) : sb.Append(_json, start, length).ToString();
+                    }
 
                     if (c == '\\')
                     {
                         if (_pos >= _json.Length)
                             throw new FormatException("Unexpected end of string escape");
 
+                        sb ??= new StringBuilder();
+                        sb.Append(_json, start, _pos - start - 1);
                         char escaped = _json[_pos++];
 
                         switch (escaped)
@@ -148,25 +168,22 @@ namespace SimplyLocalize.Data
                                 if (_pos + 4 > _json.Length)
                                     throw new FormatException("Invalid unicode escape");
                                 string hex = _json.Substring(_pos, 4);
-                                sb.Append((char)int.Parse(hex, NumberStyles.HexNumber));
+                                sb.Append((char)int.Parse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
                                 _pos += 4;
                                 break;
                             default:
-                                sb.Append(escaped);
-                                break;
+                                throw new FormatException($"Invalid string escape at position {_pos - 1}.");
                         }
-                    }
-                    else
-                    {
-                        sb.Append(c);
+                        start = _pos;
                     }
                 }
 
                 throw new FormatException("Unterminated string");
             }
 
-            private List<object> ParseArray()
+            private List<object> ParseArray(int depth)
             {
+                if (depth > 64) throw new FormatException("JSON nesting exceeds 64 levels.");
                 Expect('[');
                 var list = new List<object>();
                 SkipWhitespace();
@@ -180,7 +197,7 @@ namespace SimplyLocalize.Data
                 while (true)
                 {
                     SkipWhitespace();
-                    list.Add(ParseValue());
+                    list.Add(ParseValue(depth));
                     SkipWhitespace();
 
                     if (Peek() == ',')
@@ -197,52 +214,64 @@ namespace SimplyLocalize.Data
                 return list;
             }
 
+            private bool Take(char c)
+            {
+                if (_pos >= _json.Length || _json[_pos] != c) return false;
+                _pos++;
+                return true;
+            }
+
+            private void Digits()
+            {
+                int start = _pos;
+                while (_pos < _json.Length && _json[_pos] >= '0' && _json[_pos] <= '9') _pos++;
+                if (start == _pos) throw new FormatException($"Expected a digit at position {_pos}.");
+            }
+
             private object ParseNumber()
             {
                 int start = _pos;
-
-                while (_pos < _json.Length && IsNumberChar(_json[_pos]))
-                    _pos++;
-
-                string numStr = _json.Substring(start, _pos - start);
-
-                if (numStr.Contains('.') || numStr.Contains('e') || numStr.Contains('E'))
-                    return double.Parse(numStr, CultureInfo.InvariantCulture);
-
-                return long.Parse(numStr, CultureInfo.InvariantCulture);
+                Take('-');
+                if (!Take('0')) Digits();
+                bool real = Take('.');
+                if (real) Digits();
+                if (Take('e') || Take('E'))
+                {
+                    real = true;
+                    if (!Take('+')) Take('-');
+                    Digits();
+                }
+                string number = _json.Substring(start, _pos - start);
+                if (!real && long.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long integer))
+                    return integer;
+                if (real && double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    && !double.IsInfinity(value)) return value;
+                throw new FormatException($"Number out of range at position {start}.");
             }
 
             private bool ParseBool()
             {
-                if (_json.Substring(_pos, 4) == "true")
-                {
-                    _pos += 4;
-                    return true;
-                }
-
-                if (_json.Substring(_pos, 5) == "false")
-                {
-                    _pos += 5;
-                    return false;
-                }
-
-                throw new FormatException($"Expected bool at position {_pos}");
+                bool value = Peek() == 't';
+                Literal(value ? "true" : "false");
+                return value;
             }
 
             private object ParseNull()
             {
-                if (_json.Substring(_pos, 4) == "null")
-                {
-                    _pos += 4;
-                    return null;
-                }
+                Literal("null");
+                return null;
+            }
 
-                throw new FormatException($"Expected null at position {_pos}");
+            private void Literal(string text)
+            {
+                if (_pos + text.Length > _json.Length || string.CompareOrdinal(_json, _pos, text, 0, text.Length) != 0)
+                    throw new FormatException($"Expected {text} at position {_pos}.");
+                _pos += text.Length;
             }
 
             private void SkipWhitespace()
             {
-                while (_pos < _json.Length && char.IsWhiteSpace(_json[_pos]))
+                while (_pos < _json.Length && (_json[_pos] is ' ' or '\t' or '\r' or '\n'))
                     _pos++;
             }
 
@@ -260,9 +289,6 @@ namespace SimplyLocalize.Data
                         $"Expected '{expected}' at position {_pos}, got '{(_pos < _json.Length ? _json[_pos] : '?')}'");
                 _pos++;
             }
-
-            private static bool IsNumberChar(char c) =>
-                c is >= '0' and <= '9' or '-' or '+' or '.' or 'e' or 'E';
         }
     }
 }

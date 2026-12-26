@@ -40,6 +40,30 @@ namespace SimplyLocalize.Tests
             sources.Clear();
         }
         private Source Provider(string suffix = "") { var source = new Source { Suffix = suffix }; sources.Add(source); return source; }
+        [UnityTest] public IEnumerator SetChangesAndReloadsNotifyRuntimeObserversWithoutRepublishingTheLanguage()
+        {
+            var languages = new List<string>();
+            languageHandler = languages.Add;
+            Localization.OnLanguageChanged += languageHandler;
+            var set = config.Sets[0];
+            config.MainChannel.SetStartup(set.Id, false);
+            yield return Done(Localization.InitializeAsync(config, "en", Provider().Registry()));
+            var runtime = Localization.Runtime;
+            var snapshots = new List<bool>();
+            runtime.Changed += (sender, _) => snapshots.Add(sender.GetChannel().ActiveSetIds.Contains(set.Id));
+            var acquisition = runtime.AcquireSetAsync(config.MainChannelId, set.Id);
+            yield return Done(acquisition);
+            yield return Done(Localization.ReloadAsync());
+            yield return Done(Localization.ReplaceProvidersAsync(Provider(" updated").Registry()));
+            Assert.That(Localization.Get("key"), Is.EqualTo("en updated"));
+            yield return Done(acquisition.Result.ReleaseAsync());
+            Assert.That(snapshots, Is.EqualTo(new[] { true, true, true, false }));
+            Assert.That(languages, Is.EqualTo(new[] { "en" }));
+            yield return Done(Localization.SetLanguageAsync("ru"));
+            yield return Done(Localization.InitializeAsync(config, "ru", Provider().Registry()));
+            Assert.That(languages, Is.EqualTo(new[] { "en", "ru", "ru" }));
+        }
+
         [UnityTest] public IEnumerator FailedInitializationPreservesRuntimeAndNotifiesNobody()
         {
             var first = Provider(); yield return Done(Localization.InitializeAsync(config, providers: first.Registry()));

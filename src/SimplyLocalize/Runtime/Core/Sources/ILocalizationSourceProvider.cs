@@ -48,13 +48,33 @@ namespace SimplyLocalize
         }
     }
 
+    // Keep provider iteration order and an ordinal lookup together. Only this sealed type
+    // owns both containers, so a read-only wrapper around a caller's list is never trusted.
+    internal sealed class LocalizationSourceKeys : ReadOnlyCollection<string>
+    {
+        private readonly HashSet<string> lookup = new(StringComparer.Ordinal);
+
+        internal LocalizationSourceKeys(IEnumerable<string> requestedKeys) : base(new List<string>())
+        {
+            foreach (string key in requestedKeys)
+            {
+                if (string.IsNullOrEmpty(key)) throw new ArgumentException("Requested keys must be non-empty.", nameof(requestedKeys));
+                if (lookup.Add(key)) Items.Add(key);
+            }
+        }
+
+        internal bool Includes(string key) => lookup.Contains(key);
+    }
+
     /// <summary>Frozen request. Null RequestedKeys means all entries; a selection does not change provider granularity.</summary>
     public sealed class LocalizationSourceRequest
     {
         public LocalizationSourceReference Source { get; }
         public string Language { get; }
         public string RequestedLanguage { get; }
-        public ReadOnlyCollection<string> RequestedKeys { get; }
+        private readonly LocalizationSourceKeys selection;
+        public ReadOnlyCollection<string> RequestedKeys => selection;
+        internal bool IncludesKey(string key) => selection == null || selection.Includes(key);
         public long OwnerId { get; }
         public string OwnerName { get; }
         public int SessionId { get; }
@@ -75,16 +95,12 @@ namespace SimplyLocalize
             if (!LocalizationIdentity.IsProviderId(source.ProviderId) || string.IsNullOrWhiteSpace(source.Address)
                 || source.Address != source.Address.Trim() || source.Address.Any(char.IsControl)
                 || !Enum.IsDefined(typeof(LocalizationSourceKind), source.Kind)) throw new ArgumentException("Invalid source descriptor.", nameof(source));
-            Source = new LocalizationSourceReference(source.ProviderId, source.Address, source.Kind);
+            Source = source.Copy();
             Language = LocalizationLanguageCode.Normalize(language);
             RequestedLanguage = LocalizationLanguageCode.Normalize(requestedLanguage ?? language);
             Limits = (options ?? new LocalizationRuntimeOptions()).Copy();
             if (requestedKeys != null)
-            {
-                var keys = requestedKeys.ToArray();
-                if (keys.Any(string.IsNullOrEmpty)) throw new ArgumentException("Requested keys must be non-empty.", nameof(requestedKeys));
-                RequestedKeys = Array.AsReadOnly(keys.Distinct(StringComparer.Ordinal).ToArray());
-            }
+                selection = requestedKeys as LocalizationSourceKeys ?? new LocalizationSourceKeys(requestedKeys);
             if (ownerId < 0) throw new ArgumentOutOfRangeException(nameof(ownerId));
             OwnerId = ownerId == 0 ? LocalizationResourceDiagnostics.NextId() : ownerId;
             OwnerName = ownerName ?? Limits.DiagnosticName ?? "Localization source";

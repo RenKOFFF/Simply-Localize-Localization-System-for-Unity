@@ -22,7 +22,18 @@ namespace SimplyLocalize
             if (!IsValid(id)) throw new ArgumentException("Expected a canonical 32-character GUID identity.", nameof(id));
             return id;
         }
-        internal static bool IsValid(string id) => Guid.TryParseExact(id, "N", out var value) && value != Guid.Empty && value.ToString("N") == id;
+        // Same canonical non-empty GUID "N" form, without parsing and reformatting every ID.
+        internal static bool IsValid(string id)
+        {
+            if (id == null || id.Length != 32) return false;
+            bool nonzero = false;
+            foreach (char c in id)
+            {
+                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) return false;
+                if (c != '0') nonzero = true;
+            }
+            return nonzero;
+        }
         internal static bool IsProviderId(string id) => !string.IsNullOrWhiteSpace(id)
             && id.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.')
             && (id == "resources" || !string.Equals(id, "resources", StringComparison.OrdinalIgnoreCase));
@@ -44,6 +55,15 @@ namespace SimplyLocalize
     public sealed class LocalizationSourceReference
     {
         public const string ResourcesProvider = "resources";
+        public const string AddressablesProvider = "addressables";
+        // Keep the logical table address stable for CSV, Sheets and grouping across a move.
+        [SerializeField] private string _assetGuid;
+        public string AssetGuid => _assetGuid;
+        public string LoadKey => string.IsNullOrEmpty(_assetGuid) ? Address : _assetGuid;
+        internal bool IsProjectTable => ProviderId == ResourcesProvider || ProviderId == AddressablesProvider;
+        internal LocalizationSourceReference Copy() => new(ProviderId, Address, Kind, AssetGuid);
+        public LocalizationSourceReference(string providerId, string address, LocalizationSourceKind kind, string assetGuid)
+            : this(providerId, address, kind) { _assetGuid = assetGuid; }
         [SerializeField] private string _providerId;
         [SerializeField] private string _address;
         [SerializeField] private LocalizationSourceKind _kind;

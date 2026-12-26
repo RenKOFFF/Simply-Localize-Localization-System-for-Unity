@@ -32,15 +32,19 @@ namespace SimplyLocalize.Tests
 
         [TestCase(LocalizationSourceKind.TextTable)]
         [TestCase(LocalizationSourceKind.Appearance)]
-        public void UnsupportedKindsAreRejected(LocalizationSourceKind kind)
+        public void SupportsTextAndAppearance(LocalizationSourceKind kind)
         {
-            Assert.Throws<NotSupportedException>(() => new AddressableTableProvider().GetCapabilities(kind));
+            var capabilities = new AddressableTableProvider().GetCapabilities(kind);
+            Assert.AreEqual(kind == LocalizationSourceKind.TextTable ? LocalizationLoadUnit.Table : LocalizationLoadUnit.Asset, capabilities.LoadUnit);
+            Assert.AreEqual(kind == LocalizationSourceKind.Appearance, capabilities.LoadsDirectDependencies);
         }
 
-        [Test]
-        public void PreCancelledLoadDoesNotContactCatalog()
+        [TestCase(LocalizationSourceKind.TextTable)]
+        [TestCase(LocalizationSourceKind.AssetTable)]
+        [TestCase(LocalizationSourceKind.Appearance)]
+        public void PreCancelledLoadDoesNotContactCatalog(LocalizationSourceKind kind)
         {
-            var request = new LocalizationSourceRequest(Source(LocalizationSourceKind.AssetTable), "en");
+            var request = new LocalizationSourceRequest(Source(kind), "en");
             var load = new AddressableTableProvider().LoadAsync(request, new CancellationToken(true));
             Assert.IsTrue(load.IsCanceled);
         }

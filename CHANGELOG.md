@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.4.0] — 2026-12-27
+
+### Upgrade notes
+
+- **When upgrading**, run **Check tables** on existing configs. `LocalizationFileParser.Parse` now requires a `translations` object and rejects duplicate properties, malformed JSON and nested translation values. Use `{"translations":{}}` for an empty table. Numeric values use invariant formatting. `LocalizationAssetTable.RenameKey` throws on conflict.
+- **Runtime** keeps the original label while its set loads. Loading or releasing a chapter no longer refreshes unrelated labels or replays language events. For reloads, provider changes and active set changes use `LocalizationRuntime.Changed`. `Localization.OnLanguageChanged` now reports initialization and actual changes to the Main selection.
+
+### Player language packs
+
+- Enable **Settings → Language packs** to export text templates and let players add a language or override Main translations after release. A new initialization picks up valid files and keeps bundled fallback text and assets.
+- Import local JSON from Android or WebGL with **Language Pack Importer**. Games with their own storage can supply documents through `LocalizationRuntimeOptions.LanguagePackJson`.
+
+### Sources and migration
+
+- Open **Sources** next to the set selector to inspect connections, find missing tables, locate files, edit appearance and choose when to load a set in the selected channel.
+- **Languages** can add a language to several channels and select tables per set with one Undo. **Sources** filters individual tables, displays results in batches and replaces Resources links without editing files.
+- After migrating Main's Common text table, **Languages** can create or reuse a matching Resources JSON when you add a language. Existing projects keep their previous behavior by default.
+- Migrate texts, asset tables and language appearance to local Addressables. The wizard packs by language by default and offers separate groups by language and set or manual destinations.
+- The migration preview distinguishes direct C# path references, possible matches and unresolved Resources calls. Open a source line or locate a matching asset from the results.
+- Split text entries while retaining entry IDs. Review C# calls, opt into individual fixes and restore changed files from a checkpoint.
+- **Migration and text splitting** preview local backup size and available space. Settings can recover an interrupted operation after checking for conflicts. Code, scene and prefab review for a text split is cancellable.
+- Shorten temporary file names and use a shorter migration destination when needed on Windows. The preview warns about changed destinations and blocks paths that cannot be backed up.
+- Keep a single Google Sheets link when a table spans Resources and local Addressables. The player validates updates through the configured providers and falls back to the verified cache if a pending file contains invalid UTF-8.
+
+### Diagnostics and editor
+
+- **Diagnostics → Entry lookup** traces a saved key or the current Play Mode result, including fallback, wrong asset type, language packs and Google Sheets. Open **Why?** in Coverage to inspect the affected language.
+- **Check tables** finds invalid built-in tables and conflicting keys before a build or local Addressables migration. The build check covers the startup config. Renames now reject occupied keys across connected tables, including empty asset slots.
+- **Coverage** shows the channel and set selectors only in **Overview**. Both subtabs in **Translations** and **Tools** share these settings. The Tools subtabs stay visible while scrolling.
+- **Coverage** and **Diagnostics** share the same summary cards. Find script references under **Coverage → C# Usages**. The subtab shows the number of unavailable calls. Return from a key lookup without losing the rename draft.
+- **Languages**, **Appearance** and **Sources** keep page controls above the groups they affect. Empty text and asset tables show the first key field directly in the editor.
+- **Auto Localize**, **Google Sheets** and **CSV** highlight the next action as you work. Review scanned keys and imported data in separate panels.
+- Save and discard text and asset edits without scrolling past every language. The editor keeps its built-in tabs in one row at 700 px. Expand individual languages to edit details. CSV preview shows how many changes will be applied across all filters.
+
+### Runtime and performance
+
+- Added `Localization.GetFromSet` and `HasKeyInSet` for loaded Main sets. Fixed waiting for concurrent load operations in WebGL.
+- Large built-in JSON tables and Sheets processing run off the Unity thread where supported. The runtime can load two adjacent built-in text tables together and still applies fallback priority in order. Custom providers and media loads remain sequential within a set.
+- Reuse key selections across tables and fallback languages. For eligible local tables, the player can validate a Sheets update using an index prepared at build time without loading every language first.
+- Reduce repeated validation at startup, reuse prepared text when another set opens or closes and skip locale resolution for literal text.
+- Rejected Resources roots no longer stay registered at their address. Releasing a borrowed clip no longer waits for an external load unless an owner requested unloading.
+
 ## [2.3.2] — 2026-12-10
 
 - **Tools → Google Sheets → All tables** shows worksheet links and key counts, previews sync conflicts across tables and lets you publish selected release changes.
@@ -60,7 +102,7 @@
 
 ## [2.0.0-alpha.1] — 2026
 
-A complete rewrite of the package. Not backward compatible with the 1.x line — see [Migration](README.md#migration-from-v1) for the upgrade path.
+The 2.0 package breaks compatibility with 1.x. See the [archived migration guide for 2.0.2](https://github.com/RenKOFFF/Simply-Localize-Localization-System-for-Unity/blob/2.0.2/README.md#migration-from-v1).
 
 ### What's new
 

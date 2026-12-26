@@ -14,6 +14,7 @@ namespace SimplyLocalize
         public const string StartupResourcePath = "SimplyLocalizeSettings";
         [SerializeField] private bool _autoInitialize;
         [SerializeField] private bool _autoDetectLanguage;
+        [SerializeField] private bool _enableLanguagePacks;
         [UnityEngine.Serialization.FormerlySerializedAs("DownloadPlayerTranslations")]
         [SerializeField, HideInInspector] private bool _downloadSheets;
         [UnityEngine.Serialization.FormerlySerializedAs("WaitForFirstSheetDownload")]
@@ -30,6 +31,8 @@ namespace SimplyLocalize
         [SerializeField, LocalizationId] private string _mainChannelId;
         public bool AutoInitialize { get => _autoInitialize; set => _autoInitialize = value; }
         public bool AutoDetectLanguage { get => _autoDetectLanguage; set => _autoDetectLanguage = value; }
+        /// <summary>Allow community text packs for Main. Disabled projects never scan the pack directory.</summary>
+        public bool EnableLanguagePacks { get => _enableLanguagePacks; set => _enableLanguagePacks = value; }
         public IReadOnlyList<LocalizationLanguageDefinition> Languages => LocalizationIdentity.Read(_languages);
         public IReadOnlyList<LocalizationChannelDefinition> Channels => LocalizationIdentity.Read(_channels);
         public IReadOnlyList<LocalizationContentSet> Sets => LocalizationIdentity.Read(_sets);

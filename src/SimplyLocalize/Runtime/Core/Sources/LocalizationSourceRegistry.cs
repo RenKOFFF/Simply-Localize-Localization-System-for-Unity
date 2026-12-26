@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace SimplyLocalize
 {
+    // Only first-party providers of bundled tables can use the schema shipped with the Player.
+    internal interface IBundledTableProvider { }
+
     /// <summary>Instance-local providers. No global registry, implicit scans or cross-provider cache keys.</summary>
     public sealed class LocalizationSourceRegistry
     {
@@ -32,13 +34,17 @@ namespace SimplyLocalize
             return copy;
         }
         public LocalizationProviderCapabilities GetCapabilities(LocalizationSourceReference source) => Provider(source).GetCapabilities(source.Kind);
+        internal bool UsesBundledTableProvider(LocalizationSourceReference source) => Provider(source) is IBundledTableProvider;
+        internal bool CanPairText(LocalizationSourceReference source) =>
+            source.Kind == LocalizationSourceKind.TextTable && providers.TryGetValue(source.ProviderId, out var provider)
+            && provider is IBundledTableProvider;
         public bool HasSeparateMetadata(LocalizationSourceReference source) => Provider(source) is ILocalizationSourceMetadataProvider;
         public async Task<LocalizationSourceMetadata> ReadMetadataAsync(LocalizationSourceReference source, string language, CancellationToken cancellationToken = default)
         {
             Provider(source).GetCapabilities(source.Kind);
             var provider = Provider(source) as ILocalizationSourceMetadataProvider
                 ?? throw new NotSupportedException("This provider cannot read metadata separately from content: " + source.ProviderId);
-            var frozen = new LocalizationSourceReference(source.ProviderId, source.Address, source.Kind);
+            var frozen = source.Copy();
             cancellationToken.ThrowIfCancellationRequested();
             var result = await provider.ReadMetadataAsync(frozen, LocalizationLanguageCode.Normalize(language), cancellationToken);
             EnsureUsable(); cancellationToken.ThrowIfCancellationRequested();
@@ -57,7 +63,7 @@ namespace SimplyLocalize
                 EnsureUsable(); cancellationToken.ThrowIfCancellationRequested();
                 if (lease.Data.Kind != request.Source.Kind) throw new InvalidOperationException("Provider returned data of the wrong source kind.");
                 if ((lease.Data.Kind == LocalizationSourceKind.TextTable && (lease.Data.SourceEntryCount > request.MaxTextEntries
-                    || lease.Data.Text.Sum(p => (long)p.Key.Length + (p.Value?.Length ?? 0)) > request.MaxTextCharacters))
+                    || lease.Data.TextCharacters > request.MaxTextCharacters))
                     || (lease.Data.Kind == LocalizationSourceKind.AssetTable && lease.Data.SourceEntryCount > request.MaxAssetEntries))
                     throw new InvalidOperationException("Source result exceeds configured limits.");
                 return lease;

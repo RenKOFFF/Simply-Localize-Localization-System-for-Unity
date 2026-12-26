@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,9 +11,9 @@ using Object = UnityEngine.Object;
 
 namespace SimplyLocalize.Integrations
 {
-    public sealed class AddressableTableProvider : ILocalizationSourceProvider
+    public sealed class AddressableTableProvider : ILocalizationSourceProvider, IBundledTableProvider
     {
-        public const string Id = "addressables";
+        public const string Id = LocalizationSourceReference.AddressablesProvider;
 
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
@@ -30,17 +29,31 @@ namespace SimplyLocalize.Integrations
 
         public LocalizationProviderCapabilities GetCapabilities(LocalizationSourceKind kind)
         {
-            if (kind != LocalizationSourceKind.AssetTable)
-                throw new NotSupportedException("Addressables localization requires an asset table.");
-            return new LocalizationProviderCapabilities(LocalizationLoadUnit.Table, true, false);
+            return kind switch
+            {
+                LocalizationSourceKind.TextTable => new(LocalizationLoadUnit.Table, false, false),
+                LocalizationSourceKind.AssetTable => new(LocalizationLoadUnit.Table, true, false),
+                LocalizationSourceKind.Appearance => new(LocalizationLoadUnit.Asset, true, false),
+                _ => throw new NotSupportedException("Unknown Addressables source kind.")
+            };
         }
 
-        public async Task<LocalizationSourceLease> LoadAsync(LocalizationSourceRequest request, CancellationToken cancellationToken)
+        public Task<LocalizationSourceLease> LoadAsync(LocalizationSourceRequest request, CancellationToken cancellationToken)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
-            GetCapabilities(request.Source.Kind);
+            return request.Source.Kind switch
+            {
+                LocalizationSourceKind.TextTable => Load<TextAsset>(request, cancellationToken),
+                LocalizationSourceKind.AssetTable => Load<LocalizationAssetTable>(request, cancellationToken),
+                LocalizationSourceKind.Appearance => Load<LocalizationAppearance>(request, cancellationToken),
+                _ => throw new NotSupportedException("Unknown Addressables source kind.")
+            };
+        }
+
+        private static async Task<LocalizationSourceLease> Load<T>(LocalizationSourceRequest request, CancellationToken cancellationToken) where T : Object
+        {
             cancellationToken.ThrowIfCancellationRequested();
-            var handle = Addressables.LoadAssetAsync<LocalizationAssetTable>(request.Source.Address);
+            var handle = Addressables.LoadAssetAsync<T>(request.Source.LoadKey);
             try
             {
                 if (!handle.IsDone)
@@ -52,16 +65,11 @@ namespace SimplyLocalize.Integrations
                 cancellationToken.ThrowIfCancellationRequested();
                 if (handle.Status != AsyncOperationStatus.Succeeded || handle.Result == null)
                     throw new InvalidOperationException("Could not load Addressables table: " + request.Source.Address, handle.OperationException);
-                var table = handle.Result;
-                if (table.Count > request.MaxAssetEntries) throw new InvalidOperationException("Addressables table exceeds the configured entry limit.");
-                var keys = request.RequestedKeys == null ? null : new HashSet<string>(request.RequestedKeys, StringComparer.Ordinal);
-                var assets = new Dictionary<string, Object>(StringComparer.Ordinal);
-                foreach (var entry in table.Entries)
-                    if (keys == null || keys.Contains(entry.key)) assets.Add(entry.key, entry.asset);
-                if (request.PrepareAudio)
-                    await LocalizationResourceLease.PrepareAudioAsync(assets.Values.OfType<AudioClip>().Distinct(), request.SessionId, request.AudioTimeoutSeconds, cancellationToken);
+                var data = await ResourcesLocalizationSourceProvider.DecodeAsync(handle.Result, request, "Addressables/" + request.Source.Address, cancellationToken);
+                if (request.PrepareAudio && request.Source.Kind == LocalizationSourceKind.AssetTable)
+                    await LocalizationResourceLease.PrepareAudioAsync(data.Assets.Values.OfType<AudioClip>().Distinct(), request.SessionId, request.AudioTimeoutSeconds, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                return new LocalizationSourceLease(LocalizationSourceData.FromAssets(assets, table.Count), () =>
+                return new LocalizationSourceLease(data, () =>
                 {
                     if (handle.IsValid()) Addressables.Release(handle);
                     return Task.CompletedTask;

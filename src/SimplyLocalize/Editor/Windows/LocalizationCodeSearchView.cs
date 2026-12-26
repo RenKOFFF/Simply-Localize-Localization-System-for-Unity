@@ -15,20 +15,19 @@ namespace SimplyLocalize.Editor.Windows
 {
     internal sealed class LocalizationCodeSearchView : VisualElement
     {
-        private const int ResultHeight = 27;
+        private const int ResultHeight = 30;
         private static readonly List<string> Filters = new() { "All calls", "Unavailable keys", "Dynamic calls" };
-        private readonly bool embedded;
         private readonly CodeScanSession session;
         private bool automaticFilter;
         private string exactKey;
         private readonly ToolbarSearchField query;
         private readonly DropdownField filter;
         private readonly Label status;
-        private readonly VisualElement headers;
+        private readonly VisualElement table;
         private readonly TextField methods;
         private readonly ListView results;
         private readonly Button scan;
-        private readonly List<LocalizationCodeScan.Hit> visible = new();
+        private readonly List<LocalizationCodeScan.Hit> visibleHits = new();
 
         internal static void AddKeyRow(VisualElement details, TextField key, LocalizationProjectConfig project,
             string entry, string savedKey)
@@ -48,43 +47,36 @@ namespace SimplyLocalize.Editor.Windows
             key.RegisterValueChangedCallback(e => ShowAction(e.newValue));
         }
 
-        internal LocalizationCodeSearchView(CodeScanSession session, Action back = null)
+        internal LocalizationCodeSearchView(CodeScanSession session)
         {
             this.session = session;
-            embedded = back == null;
-            automaticFilter = embedded;
-            LanguagePickerStyle.Card(this);
-            style.marginBottom = 12;
-            if (!embedded) style.marginLeft = style.marginRight = 16;
-            name = embedded ? "coverageCodeChecks" : "codeReferences";
-            style.flexGrow = embedded ? 0 : 1;
+            name = "codeReferences";
+            style.marginLeft = style.marginRight = style.marginBottom = LocalizationEditorStyle.Inset;
+            style.marginTop = LocalizationEditorStyle.Gap;
+            style.flexGrow = 1;
             style.minHeight = 0;
-            style.display = embedded ? DisplayStyle.Flex : DisplayStyle.None;
 
-            var title = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, flexShrink = 0 } };
-            if (!embedded) title.Add(new Button(back) { name = "closeCodeReferences", text = "Back to editor", style = { marginRight = 12 } });
-            var heading = LanguagePickerStyle.Heading(embedded ? "C# key checks" : "C# Usages");
-            heading.style.flexGrow = 1;
-            title.Add(heading);
-            scan = new Button(() => session.Run(methods?.value)) { name = embedded ? "checkCodeKeys" : "scanScripts",
-                text = "Rescan", tooltip = "Read the game scripts again for the current build target.",
-                style = { minWidth = 90, height = 24 } };
-            title.Add(scan);
-            Add(title);
-
-            var toolbar = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center,
-                flexShrink = 0, marginTop = 10, marginBottom = 4 } };
-            var hint = new Label("Key, method or file") { style = { marginRight = 6 } };
-            toolbar.Add(hint);
+            var toolbar = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center, flexShrink = 0 } };
+            status = new Label { name = "codeScanStatus", enableRichText = false,
+                style = { whiteSpace = WhiteSpace.Normal, flexGrow = 1, minWidth = 0, marginRight = 12 } };
+            toolbar.Add(status);
+            scan = new Button(() => session.Run(methods.value)) { name = "scanScripts", text = "Rescan",
+                tooltip = "Read the game scripts again for the current build target.", style = { minWidth = 84, flexShrink = 0 } };
+            LocalizationEditorStyle.Primary(scan);
+            toolbar.Add(scan);
+            Add(toolbar);
+            var search = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center,
+                flexShrink = 0, marginTop = 8 } };
+            search.Add(new Label("Key, method or file") { style = { marginRight = 6 } });
             query = new ToolbarSearchField { name = "codeQuery", tooltip = "Search calls by key, method or file",
                 style = { flexGrow = 1, minWidth = 0, width = StyleKeyword.Auto } };
             query.RegisterValueChangedCallback(_ => { exactKey = null; UpdateResults(); });
-            toolbar.Add(query);
-            filter = new DropdownField(Filters, 0) { name = "codeFilter", style = { width = 150, marginLeft = 10 },
+            search.Add(query);
+            filter = new DropdownField(Filters, 0) { name = "codeFilter", style = { width = 128, marginLeft = 6 },
                 tooltip = "Unavailable keys are literal keys missing from the lookup set or of the wrong type. Dynamic calls cannot be verified." };
             filter.RegisterValueChangedCallback(_ => { automaticFilter = false; UpdateResults(); });
-            toolbar.Add(filter);
-            Add(toolbar);
+            search.Add(filter);
+            Add(search);
             RegisterCallback<KeyDownEvent>(e =>
             {
                 if (e.keyCode != KeyCode.F || !(e.ctrlKey || e.commandKey)) return;
@@ -92,31 +84,31 @@ namespace SimplyLocalize.Editor.Windows
                 e.StopPropagation();
             });
 
-            status = new Label { name = "codeScanStatus", enableRichText = false,
-                style = { whiteSpace = WhiteSpace.Normal, marginLeft = 2, marginTop = 4, marginBottom = 10, flexShrink = 0 } };
-            Add(status);
-            headers = new Toolbar();
+            table = new VisualElement { name = "codeTable", style = { flexGrow = 1, minHeight = 0 } };
+            LocalizationEditorStyle.CompactCard(table);
+            Add(table);
+            var headers = new Toolbar();
             headers.Add(new Label("Key") { style = { flexBasis = Length.Percent(55), flexShrink = 0, paddingLeft = 8 } });
             headers.Add(new Label("Call site") { style = { paddingLeft = 8 } });
-            Add(headers);
+            table.Add(headers);
 
-            results = new ListView(visible, ResultHeight, MakeResult, BindResult)
+            results = new ListView(visibleHits, ResultHeight, MakeResult, BindResult)
             {
                 name = "codeScanResults", selectionType = SelectionType.None, showAlternatingRowBackgrounds = AlternatingRowBackground.ContentOnly,
                 style = { flexGrow = 1, minHeight = 0 }
             };
-            Add(results);
+            table.Add(results);
 
             RegisterCallback<AttachToPanelEvent>(_ =>
             {
                 session.Changed += Refresh;
-                if (embedded) session.EnsureCurrent();
                 Refresh();
             });
             RegisterCallback<DetachFromPanelEvent>(_ => session.Changed -= Refresh);
-            if (embedded) return;
             var options = new Foldout { text = "Custom lookup methods", value = false,
-                style = { marginLeft = 10, marginRight = 10, marginTop = 5, marginBottom = 5, flexShrink = 0 } };
+                style = { marginTop = 5, marginBottom = 5, flexShrink = 0 } };
+            options.Add(new Label("One method per line. Use GameText.Get for the first argument or Bind:2 for the second. Rescan to save.")
+                { style = { whiteSpace = WhiteSpace.Normal } });
             methods = new TextField { multiline = true, name = "codeLookupMethods", style = { minHeight = 38, maxHeight = 76 },
                 tooltip = "One method per line. Use GameText.Get for the first argument or Bind:2 for the second." };
             methods.SetValueWithoutNotify(LocalizationCodeSearchSettings.instance.Methods);
@@ -124,18 +116,19 @@ namespace SimplyLocalize.Editor.Windows
             Add(options);
         }
 
-        internal void Show(string key)
+        internal void Show(string key, bool reviewIssues = false)
         {
+            automaticFilter = reviewIssues;
             exactKey = key;
             query.SetValueWithoutNotify(key ?? "");
             filter.SetValueWithoutNotify(Filters[0]);
             session.EnsureCurrent();
             Refresh();
+            query.Focus();
         }
 
         private void Refresh()
         {
-            if (!embedded && style.display.value == DisplayStyle.None) return;
             scan.SetEnabled(!session.Busy);
             if (automaticFilter && session.Report != null && !session.Busy)
             {
@@ -174,9 +167,9 @@ namespace SimplyLocalize.Editor.Windows
 
         private void BindResult(VisualElement row, int i)
         {
-            var hit = visible[i];
+            var hit = visibleHits[i];
             row.userData = hit;
-            row.tooltip = hit.Line > 0 ? hit.File + ":" + hit.Line : hit.Key;
+            row.tooltip = hit.Line > 0 ? hit.Key + "\n" + hit.File + ":" + hit.Line + "  ·  " + hit.Method : hit.Key;
             row.Q<Label>("key").text = hit.State switch
             {
                 LocalizationCodeScan.Status.ReadError => "Could not read script",
@@ -192,7 +185,7 @@ namespace SimplyLocalize.Editor.Windows
         private void UpdateResults()
         {
             var report = session.Report;
-            visible.Clear();
+            visibleHits.Clear();
             status.text = "";
             if (report != null)
             {
@@ -204,28 +197,37 @@ namespace SimplyLocalize.Editor.Windows
                     if (filterIndex == 2 && hit.State != LocalizationCodeScan.Status.Dynamic) continue;
                     if (exactKey != null ? hit.Key != exactKey :
                         term.Length > 0 && !Contains(hit.Key, term) && !Contains(hit.Method, term) && !Contains(hit.File, term)) continue;
-                    visible.Add(hit);
+                    visibleHits.Add(hit);
                 }
-                int unreadable = report.Hits.Count - report.Calls;
-                int calls = visible.Count(h => h.State != LocalizationCodeScan.Status.ReadError);
-                string count = calls == report.Calls ? calls.ToString() : calls + " of " + report.Calls;
-                status.text = (exactKey != null ? "Exact key · " : "") + count + " calls · " + report.Files + " scripts read" +
-                    " · " + report.Missing + " unavailable · " + report.Dynamic + " dynamic" +
-                    (unreadable > 0 ? " · " + unreadable + " unreadable" : "") +
-                    (session.Stale ? " · Results may be outdated. Rescan to update." : "");
+                int calls = visibleHits.Count(h => h.State != LocalizationCodeScan.Status.ReadError);
+                status.text = Describe(report, calls, exactKey != null, session.Stale);
             }
             if (session.Message != null) status.text = session.Message;
-            headers.style.display = results.style.display = visible.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-            if (embedded) results.style.height = Math.Min(8, visible.Count) * ResultHeight;
+            table.style.display = visibleHits.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
             results.RefreshItems();
-            if (visible.Count > 0 && results.panel != null) results.ScrollToItem(0);
+            if (visibleHits.Count > 0 && results.panel != null) results.ScrollToItem(0);
+        }
+
+        internal static string Describe(LocalizationCodeScan.Report report, int visible, bool exact, bool stale)
+        {
+            int unreadable = report.Hits.Count - report.Calls;
+            string calls = report.Files == 0 && unreadable == 0 ? "Check game scripts under Assets and the active build target"
+                : report.Calls == 0 ? "No localization calls found"
+                : visible == 0 ? "No matching calls"
+                : visible < report.Calls ? visible + " of " + report.Calls + " calls"
+                : visible == 1 ? "1 call" : visible + " calls";
+            return "Project-wide · " + (exact ? "Exact key · " : "") + report.Files + " scripts read · " + calls +
+                (report.Missing > 0 ? " · " + report.Missing + " unavailable" : "") +
+                (report.Dynamic > 0 ? " · " + report.Dynamic + " dynamic" : "") +
+                (unreadable > 0 ? " · " + unreadable + " unreadable" : "") +
+                (stale ? " · Results may be outdated. Rescan to update." : "");
         }
 
         private static bool Contains(string value, string term) => value?.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0;
 
     }
 
-    // One snapshot and one in-flight scan per editor window. Filters belong to each view.
+    // Coverage and C# Usages share a snapshot and at most one in-flight scan per editor window.
     internal sealed class CodeScanSession
     {
         private readonly LocalizationProjectConfig config;
@@ -236,6 +238,18 @@ namespace SimplyLocalize.Editor.Windows
         internal string Message { get; private set; }
         internal bool Busy => pending != null;
         internal bool Stale => stale || savedMethods != LocalizationCodeSearchSettings.instance.Methods;
+        internal string UsageLabel
+        {
+            get
+            {
+                if (Busy) return "C# Usages · Scanning…";
+                if (Message != null) return "C# Usages · Scan failed";
+                if (Report == null) return "C# Usages";
+                if (Stale) return "C# Usages · Results may be outdated";
+                if (Report.Missing > 0) return $"C# Usages · {Report.Missing} unavailable";
+                return Report.Hits.Count > Report.Calls ? "C# Usages · Unreadable files" : "C# Usages";
+            }
+        }
         internal event Action Changed;
 
         internal CodeScanSession(LocalizationProjectConfig project) => config = project;

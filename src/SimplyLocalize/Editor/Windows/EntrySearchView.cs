@@ -63,6 +63,7 @@ namespace SimplyLocalize.Editor.Windows
         private static readonly Func<string> Composition = typeof(GUIUtility)
             .GetProperty("compositionString", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
             ?.GetGetMethod(true)?.CreateDelegate(typeof(Func<string>)) as Func<string>;
+        internal static bool CanConfirmSearch => Composition != null && string.IsNullOrEmpty(Composition());
 
         internal EntrySearchView(LocalizationProjectConfig config, string channel, LocalizationEntryKind kind,
             ILocalizationEditorTextReader reader, Action<string, string, string> choose, string onlySet = null, TranslationLibraryView library = null,
@@ -152,7 +153,7 @@ namespace SimplyLocalize.Editor.Windows
                 try { index = new ChannelEntrySearch(config, channel, kind, reader, onlySet) { TrackSources = library != null, AssetData = assetData }; }
                 catch (Exception error)
                 {
-                    index = null; rows.Clear(); list.Rebuild();
+                    index = null; rows.Clear(); list.Rebuild(); list.style.display = DisplayStyle.None;
                     status.text = error.Message; status.style.display = DisplayStyle.Flex;
                     return;
                 }
@@ -178,11 +179,12 @@ namespace SimplyLocalize.Editor.Windows
                     });
             }
             list.fixedItemHeight = term.Length == 0 ? 24 : 46;
+            list.style.display = rows.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
             list.Rebuild();
             Select(selectedId);
             if (term.Length > 0 && rows.Count > 0 && list.selectedIndex < 0) list.SetSelectionWithoutNotify(new[] { 0 });
             status.text = index.Errors.Count > 0 ? string.Join("\n", index.Errors)
-                : rows.Count > 0 ? "" : ChannelEntrySearch.IsId(term, out _) ? "Entry ID unavailable in this channel." : "No matching entries.";
+                : rows.Count > 0 || !Searching ? "" : ChannelEntrySearch.IsId(term, out _) ? "Entry ID unavailable in this channel." : "No matching entries.";
             status.style.display = status.text.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
@@ -228,7 +230,7 @@ namespace SimplyLocalize.Editor.Windows
             labels.Add(new Label { name = "path", style = { fontSize = 10, opacity = 0.8f } });
             row.Add(labels);
             var badge = new Label { name = "language", enableRichText = false };
-            LanguagePickerStyle.Badge(badge); row.Add(badge);
+            LocalizationEditorStyle.Badge(badge); row.Add(badge);
             row.AddManipulator(new ContextualMenuManipulator(evt =>
             {
                 if (row.userData is int i && i >= 0 && i < rows.Count && rows[i].Entry != null)

@@ -19,6 +19,9 @@ namespace SimplyLocalize
     public sealed class LocalizationRuntimeOptions
     {
         public string DiagnosticName { get; set; }
+        /// <summary>When packs are enabled, supply complete JSON documents instead of scanning the file system.
+        /// An empty list skips all packs. The runtime snapshots the list at construction.</summary>
+        public IReadOnlyList<string> LanguagePackJson { get; set; }
         public LocalizationResourceOwnership Ownership { get; set; } = LocalizationResourceOwnership.Borrowed;
         public bool PrepareAudio { get; set; } = true;
         public int MaxSourceCharacters { get; set; } = 4000000;
@@ -34,7 +37,10 @@ namespace SimplyLocalize
                 || MaxSourceCharacters < 1 || MaxTextEntries < 1 || MaxTextCharacters < 1 || MaxAssetEntries < 1 || MaxTemplates < 1
                 || double.IsNaN(AudioTimeoutSeconds) || double.IsInfinity(AudioTimeoutSeconds) || AudioTimeoutSeconds <= 0)
                 throw new ArgumentOutOfRangeException(nameof(LocalizationRuntimeOptions), "Runtime limits must be positive and ownership must be defined.");
-            return (LocalizationRuntimeOptions)MemberwiseClone();
+            var copy = (LocalizationRuntimeOptions)MemberwiseClone();
+            // Documents belong to the runtime catalog. Never forward them to individual providers.
+            copy.LanguagePackJson = null;
+            return copy;
         }
     }
 }

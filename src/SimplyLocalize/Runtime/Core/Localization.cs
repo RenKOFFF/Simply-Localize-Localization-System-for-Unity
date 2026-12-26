@@ -12,7 +12,8 @@ namespace SimplyLocalize
     public static class Localization
     {
         private static LocalizationRuntime runtime;
-        private static SemaphoreSlim initializationGate = new(1, 1);
+        private static string publishedLanguage;
+        private static LocalizationGate initializationGate = new();
         private static HashSet<Task> pending = new();
         private static CancellationTokenSource initializationCancellation;
         private static Task<LocalizationRuntime> initializing;
@@ -37,6 +38,7 @@ namespace SimplyLocalize
         {
             EnsureThread();
             if (config == null) throw new ArgumentNullException(nameof(config));
+            // Reject invalid requests before superseding an in-flight initialization.
             config.ValidateOrThrow();
             string selected = InitialLanguage(config, languageCode);
             return StartInitialization(() => Task.FromResult(config), selected, providers, options, formatter, cancellationToken);
@@ -90,12 +92,13 @@ namespace SimplyLocalize
                     var config = await findConfig(); Check();
                     if (config != null)
                     {
-                        string selected = InitialLanguage(config, language);
+                        // The runtime validates the current config again after the asynchronous gate.
                         candidate = new LocalizationRuntime(config, providers, options, formatter);
+                        string selected = InitialLanguage(config, language);
                         await candidate.InitializeAsync(selected, cancellation.Token); Check();
                         var old = runtime; Unsubscribe(old);
                         runtime = result = candidate; Config = config; candidate = null;
-                        runtime.Changed += ForwardChange; runtime.Releasing += RuntimeReleasing; runtime.ObserverError += Report;
+                        runtime.ChannelsRefreshed += ForwardChange; runtime.Releasing += RuntimeReleasing; runtime.ObserverError += Report;
                         PublishRuntime(runtime);
                         if (ReferenceEquals(runtime, result)) PublishLanguage(result.GetChannel().RequestedLanguage);
                         if (old != null) try { await old.ReleaseAsync(); } catch (Exception error) { Report(error); }
@@ -125,13 +128,14 @@ namespace SimplyLocalize
         }
         private static string InitialLanguage(LocalizationProjectConfig config, string requested)
         {
-            config.ValidateOrThrow();
             string code = requested;
             if (code == null && config.AutoDetectLanguage)
                 code = config.Languages.FirstOrDefault(l => l.SystemLanguage != SystemLanguage.Unknown
                     && l.SystemLanguage == Application.systemLanguage && config.MainChannel.Languages.Contains(l.Code))?.Code;
             code = LocalizationLanguageCode.Normalize(code ?? config.MainChannel.DefaultLanguage);
-            if (!config.MainChannel.Languages.Contains(code)) throw new ArgumentException("Language is not available to Main: " + code, nameof(requested));
+            // Additional languages are discovered by the runtime before it prepares Main.
+            if (!config.EnableLanguagePacks && !config.MainChannel.Languages.Contains(code))
+                throw new ArgumentException("Language is not available to Main: " + code, nameof(requested));
             return code;
         }
         internal static async Task<LocalizationProjectConfig> FindResourceConfigAsync(bool automaticOnly)
@@ -161,6 +165,12 @@ namespace SimplyLocalize
         public static string Get(string key, params object[] args) => IsInitialized ? runtime.Get(key, args) : key ?? "";
         public static string Get(string key, Dictionary<string, object> namedArgs) => IsInitialized ? runtime.Get(key, namedArgs) : key ?? "";
         public static string Get(string key, object[] args, Dictionary<string, object> namedArgs) => IsInitialized ? runtime.Format(key, args, namedArgs) : key ?? "";
+        /// <summary>Reads an already loaded set in Main. Acquire on-demand sets before use.</summary>
+        public static string GetFromSet(string setId, string key) => IsInitialized ? runtime.Format(key, setId: setId) : key ?? "";
+        public static string GetFromSet(string setId, string key, params object[] args) => IsInitialized ? runtime.Format(key, args, setId: setId) : key ?? "";
+        public static string GetFromSet(string setId, string key, Dictionary<string, object> namedArgs) => IsInitialized ? runtime.Format(key, namedArgs: namedArgs, setId: setId) : key ?? "";
+        public static string GetFromSet(string setId, string key, object[] args, Dictionary<string, object> namedArgs) => IsInitialized ? runtime.Format(key, args, namedArgs, setId: setId) : key ?? "";
+        public static bool HasKeyInSet(string setId, string key) => IsInitialized && runtime.GetChannel().TryGetText(key, out _, setId);
         public static T GetAsset<T>(string key) where T : UnityEngine.Object => IsInitialized ? runtime.GetAsset<T>(key) : null;
         public static bool HasKey(string key) => IsInitialized && runtime.GetChannel().TryGetText(key, out _);
 
@@ -179,16 +189,21 @@ namespace SimplyLocalize
             if (old != null) await old.ReleaseAsync();
         }
         private static void ForwardChange(LocalizationRuntime sender, IReadOnlyList<string> channels)
-        { if (ReferenceEquals(runtime, sender) && channels.Contains(sender.MainChannelId)) PublishLanguage(sender.GetChannel().RequestedLanguage); }
+        {
+            // Binding the first scene components can itself bring in appearances. Finish PublishRuntime first.
+            if (publishedLanguage != null && ReferenceEquals(runtime, sender) && channels.Contains(sender.MainChannelId))
+                PublishLanguage(sender.GetChannel().RequestedLanguage);
+        }
         private static void RuntimeReleasing(LocalizationRuntime sender)
         {
             if (!ReferenceEquals(runtime, sender)) return;
             Unsubscribe(sender); runtime = null; Config = null; PublishRuntime(null);
         }
         private static void Unsubscribe(LocalizationRuntime target)
-        { if (target != null) { target.Changed -= ForwardChange; target.Releasing -= RuntimeReleasing; target.ObserverError -= Report; } }
+        { if (target != null) { target.ChannelsRefreshed -= ForwardChange; target.Releasing -= RuntimeReleasing; target.ObserverError -= Report; } }
         private static void PublishRuntime(LocalizationRuntime value)
         {
+            publishedLanguage = null;
             foreach (Action<LocalizationRuntime> subscriber in BindingChanged?.GetInvocationList() ?? Array.Empty<Delegate>())
             {
                 if (!ReferenceEquals(runtime, value)) return;
@@ -202,6 +217,9 @@ namespace SimplyLocalize
         }
         private static void PublishLanguage(string language)
         {
+            // A new runtime always publishes its initial language. Reloading the same runtime does not.
+            if (publishedLanguage == language) return;
+            publishedLanguage = language;
             var sender = runtime;
             foreach (Action<string> subscriber in OnLanguageChanged?.GetInvocationList() ?? Array.Empty<Delegate>())
             {
@@ -231,7 +249,7 @@ namespace SimplyLocalize
             var old = runtime; Unsubscribe(old); runtime = null; Config = null;
             OnRuntimeChanged = null; OnLanguageChanged = null; OnError = null;
             Cancel(initializationCancellation); initializationCancellation = null; initializing = null;
-            pending = new(); initializationGate = new(1, 1);
+            pending = new(); initializationGate = new();
             PublishRuntime(null);
             if (old != null) Observe(old.ReleaseAsync());
             LocalizationLogger.Enabled = LocalizationLogger.EnabledInBuild = false;

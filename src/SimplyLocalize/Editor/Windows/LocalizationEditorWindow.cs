@@ -17,7 +17,11 @@ namespace SimplyLocalize.Editor.Windows
         [SerializeField] private string channelId, setId, appearanceLanguage, selectedText, selectedAsset;
         [SerializeField] private int _activeTabIndex, translationMode;
         [SerializeField] private string textQuery, assetQuery, textTable, assetTable;
-        [SerializeField] private bool selectionInitialized;
+        [SerializeField] private bool selectionInitialized, showingSources;
+        private const int CoverageTab = 4, SettingsTab = 7, DiagnosticsRoute = 8;
+        [SerializeField] private bool showResourceDiagnostics;
+        [SerializeField] private EntryDiagnosticsView.Selection lookup = new();
+        private bool inspectCoverageEntry;
         [SerializeField] private ProjectViewDraft entryDraft;
         [SerializeField] private List<ProjectViewDraft> parkedText = new();
         private VisualElement _tabContent, _tabBar, scopeBar;
@@ -26,6 +30,7 @@ namespace SimplyLocalize.Editor.Windows
         private ProjectAssetsView assetView;
         private LocalizationCodeSearchView codeSearch;
         private CodeScanSession codeSession;
+        private Toolbar scopeModes;
         private bool showingCodeSearch;
         private ProjectAppearanceView appearanceView;
         private ProjectAutoLocalizeView autoView;
@@ -53,22 +58,54 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void OpenCodeSearch(string entryId = null)
         {
-            if (_config == null || codeSearch == null) return;
+            if (_config == null || codeSession == null || showingCodeSearch && entryId == null) return;
             string key = entryId == null ? null : _config.Sets.SelectMany(set => set.Entries).FirstOrDefault(entry => entry.Id == entryId)?.Key;
-            SetCodeSearchVisible(true);
-            codeSearch.Show(key);
+            // A lookup from a key temporarily borrows the Coverage UI. Keep the live editor and its draft intact.
+            if (!showingCodeSearch) SetCodeSearchVisible(true);
+            codeSearch.Show(key, reviewIssues: entryId == null);
         }
         private void SetCodeSearchVisible(bool visible)
         {
-            if (showingCodeSearch && !visible && _activeTabIndex == 4) codeSession?.EnsureCurrent();
+            if (showingCodeSearch && !visible && _activeTabIndex == CoverageTab) codeSession?.EnsureCurrent();
             showingCodeSearch = visible;
-            if (codeSearch == null) return;
-            int active = visible ? -1 : _activeTabIndex == 1 ? 0 : _activeTabIndex;
+            int active = visible ? CoverageTab : _activeTabIndex == 1 ? 0 : _activeTabIndex;
             for (int i = 0; i < _tabBar.childCount; i++)
                 _tabBar[i].style.borderBottomColor = Equals(_tabBar[i].userData, active) ? new Color(0.2f, 0.5f, 0.9f) : Color.clear;
-            codeSearch.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_tabContent != null) _tabContent.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
-            if (scopeBar != null) scopeBar.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
+            scopeModes?.RemoveFromHierarchy();
+            scopeModes = _config == null ? null : active == CoverageTab ? CoverageModes(visible)
+                : active == DiagnosticsRoute ? DiagnosticModes() : null;
+            // Scope applies only to Coverage overview and Diagnostics entry lookup. Keep each toolbar above it.
+            if (scopeModes != null) rootVisualElement.Insert(rootVisualElement.IndexOf(scopeBar), scopeModes);
+            if (visible)
+            {
+                codeSearch ??= new LocalizationCodeSearchView(codeSession);
+                rootVisualElement.Add(codeSearch);
+            }
+            else codeSearch?.RemoveFromHierarchy();
+            scopeBar.style.display = _tabContent.style.display = visible ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+        private Toolbar CoverageModes(bool searching)
+        {
+            var modes = new Toolbar { name = "coverageModes", style = { flexShrink = 0 } };
+            modes.Add(ModeButton("Overview", "coverageOverview", !searching, () => ShowTab(CoverageTab)));
+            var usages = ModeButton("C# Usages", "coverageUsages", searching, () => OpenCodeSearch());
+            usages.tooltip = "Check C# calls across the project for the active build target.";
+            modes.Add(usages);
+            if (!searching)
+            {
+                var session = codeSession;
+                void UpdateLabel() => usages.text = session.UsageLabel;
+                modes.RegisterCallback<AttachToPanelEvent>(_ => { session.Changed += UpdateLabel; UpdateLabel(); });
+                modes.RegisterCallback<DetachFromPanelEvent>(_ => session.Changed -= UpdateLabel);
+            }
+            else if (_activeTabIndex != CoverageTab)
+            {
+                modes.Add(new VisualElement { style = { flexGrow = 1 } });
+                modes.Add(new ToolbarButton(() => SetCodeSearchVisible(false))
+                    { name = "closeCodeReferences", text = _activeTabIndex switch
+                        { 0 => "← Back to text", 1 => "← Back to assets", _ => "← Back to editor" } });
+            }
+            return modes;
         }
         private void AssignConfig(LocalizationProjectConfig config) => TrySelectConfig(config);
         public bool TrySelectConfig(LocalizationProjectConfig config)
@@ -77,7 +114,7 @@ namespace SimplyLocalize.Editor.Windows
             if (!CanNavigate()) return false;
             if (config != null) config.ValidateOrThrow();
             CaptureAuxiliaryState(); ClearAuxiliaryDrafts();
-            if (config == null) _activeTabIndex = 0;
+            if (config == null) { _activeTabIndex = 0; showingSources = false; }
             codeSession?.Cancel();
             codeSession = null;
             codeSearch = null;
@@ -91,18 +128,30 @@ namespace SimplyLocalize.Editor.Windows
             if (_config == null) return false;
             var context = new EditorProjectContext(_config, channel, set);
             if (channelId == context.ChannelId && setId == context.SetId) return true;
-            bool browsingSets = _activeTabIndex == 4 && channelId == context.ChannelId && parkedText.Count > 0 && entryDraft?.IsPending != true;
+            bool browsingSets = _activeTabIndex == CoverageTab && channelId == context.ChannelId && parkedText.Count > 0 && entryDraft?.IsPending != true;
             if (!browsingSets && !CanNavigate()) return false;
             ClearAuxiliaryDrafts();
             channelId = context.ChannelId; setId = context.SetId; selectedText = selectedAsset = textQuery = assetQuery = textTable = assetTable = null;
             EditorProjectSelection.Select(_config, channelId, setId); BuildUI(); return true;
         }
-        public bool ShowTab(int index)
+        // Sources is a scoped Settings page. Keep existing tab numbers, including extension tabs.
+        public bool ShowTab(int index) => Navigate(index, false);
+        public bool ShowSources() => _config != null && !string.IsNullOrEmpty(setId) && Navigate(SettingsTab, true);
+        private void OpenSetSources(string targetSet)
+        {
+            var channel = _config.Channels.FirstOrDefault(c => c.Id == channelId && c.SetIds.Contains(targetSet))
+                ?? _config.Channels.FirstOrDefault(c => c.SetIds.Contains(targetSet));
+            if (channel != null && TrySelectContext(channel.Id, targetSet)) ShowSources();
+        }
+        private bool Navigate(int index, bool sources)
         {
             if (index < 0 || index >= Builtins.Length + customTabs.Count) throw new ArgumentOutOfRangeException(nameof(index));
-            SetCodeSearchVisible(false);
-            if (_activeTabIndex == index && _tabContent?.childCount > 0) return true;
-            if (index == 4 && textView != null)
+            if (_activeTabIndex == index && showingSources == sources && _tabContent?.childCount > 0)
+            {
+                if (showingCodeSearch) SetCodeSearchVisible(false);
+                return true;
+            }
+            if (index == CoverageTab && textView != null)
             {
                 parkedText = textView.CaptureParked();
                 var active = textView.CaptureDraft();
@@ -111,11 +160,12 @@ namespace SimplyLocalize.Editor.Windows
             else
             {
                 bool returningWithText = parkedText.Count > 0 && entryDraft?.IsPending != true &&
-                    (_activeTabIndex == 4 || assetView != null && !assetView.HasPendingChanges) &&
-                    (index == 0 || index == 1 || index == 4);
+                    (_activeTabIndex == CoverageTab || _activeTabIndex == DiagnosticsRoute || assetView != null && !assetView.HasPendingChanges) &&
+                    (index == 0 || index == 1 || index == CoverageTab || index == DiagnosticsRoute);
                 if (!returningWithText && !CanNavigate()) return false;
             }
-            CaptureSelection(); CaptureAuxiliaryState(); _activeTabIndex = index; BuildUI(); return true;
+            showingCodeSearch = false;
+            CaptureSelection(); CaptureAuxiliaryState(); _activeTabIndex = index; showingSources = sources; BuildUI(); return true;
         }
         private void SetActiveTab(int index) => ShowTab(index);
         private void OnEnable()
@@ -217,7 +267,7 @@ namespace SimplyLocalize.Editor.Windows
         private void EditAppearance(string language)
         {
             if (!CanNavigate()) return;
-            CaptureSelection(); appearanceLanguage = language; _activeTabIndex = 3; BuildUI();
+            CaptureSelection(); appearanceLanguage = language; _activeTabIndex = 3; showingSources = false; BuildUI();
         }
         private void NormalizeContext()
         {
@@ -230,15 +280,13 @@ namespace SimplyLocalize.Editor.Windows
             channelId = channel.Id;
             if (!channel.SetIds.Contains(setId)) setId = channel.DefaultSetId;
         }
-        private Button AddTabButton(string title, string name, Action open, bool enabled)
+        private Button AddTabButton(string title, string name, Action open)
         {
             var button = new Button(open) { name = name, text = title };
-            button.SetEnabled(enabled);
             button.style.backgroundColor = Color.clear;
             button.style.borderBottomWidth = 2;
             button.style.borderTopWidth = button.style.borderLeftWidth = button.style.borderRightWidth = 0;
-            button.style.paddingTop = button.style.paddingBottom = 8;
-            button.style.paddingLeft = button.style.paddingRight = 14;
+            button.style.paddingTop = button.style.paddingBottom = 7;
             _tabBar.Add(button);
             return button;
         }
@@ -250,7 +298,6 @@ namespace SimplyLocalize.Editor.Windows
             {
                 DisposeView(); rootVisualElement.Clear(); windowMessage = null; _tabContent = null; rootVisualElement.style.flexGrow = 1;
                 NormalizeContext(); DiscoverCustomTabs();
-                scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap, flexShrink = 0 } }; rootVisualElement.Add(scopeBar); BuildScope();
                 _tabBar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap, paddingLeft = 8, flexShrink = 0 } }; rootVisualElement.Add(_tabBar);
                 _activeTabIndex = Mathf.Clamp(_activeTabIndex, 0, Builtins.Length + customTabs.Count - 1);
                 if (_activeTabIndex <= 1) translationMode = _activeTabIndex;
@@ -259,17 +306,22 @@ namespace SimplyLocalize.Editor.Windows
                 {
                     if (i == 1) continue; // Route 1 stays available for asset deep links.
                     int index = i;
-                    AddTabButton(names[i], "tab" + names[i].Replace(" ", ""), () => ShowTab(index == 0 ? translationMode : index), _config != null || i == 8).userData = index;
+                    if (_config == null && i != 0 && i != 8) continue;
+                    string label = _config == null && i == 0 ? "Setup" : names[i];
+                    AddTabButton(label, "tab" + names[i].Replace(" ", ""), () => ShowTab(index == 0 ? translationMode : index)).userData = index;
                 }
-                var usages = AddTabButton("C# Usages", "openCodeUsages", () => OpenCodeSearch(), _config != null);
-                usages.userData = -1;
-                usages.style.marginLeft = StyleKeyword.Auto;
-                usages.style.marginRight = 8;
+                _tabBar.RegisterCallback<GeometryChangedEvent>(e =>
+                {
+                    if (e.oldRect.width == e.newRect.width) return;
+                    int padding = e.newRect.width < 800 ? 8 : e.newRect.width < 920 ? 11 : 14;
+                    foreach (var tab in _tabBar.Children()) tab.style.paddingLeft = tab.style.paddingRight = padding;
+                });
+                scopeBar = new VisualElement { name = "projectScope", style = { flexDirection = FlexDirection.Row, paddingLeft = 12, paddingRight = 12, flexWrap = Wrap.Wrap, flexShrink = 0 } };
+                rootVisualElement.Add(scopeBar);
+                BuildScope();
                 windowMessage = new HelpBox("", HelpBoxMessageType.Error) { name = "windowMessage" }; windowMessage.style.display = DisplayStyle.None; rootVisualElement.Add(windowMessage);
                 _tabContent = new VisualElement { name = "tabContent", style = { flexGrow = 1, minHeight = 0 } }; rootVisualElement.Add(_tabContent);
                 codeSession ??= new CodeScanSession(_config);
-                codeSearch ??= new LocalizationCodeSearchView(codeSession, () => SetCodeSearchVisible(false));
-                rootVisualElement.Add(codeSearch);
                 BuildActiveView(); RestoreAuxiliaryState(); UpdateUnsaved();
                 SetCodeSearchVisible(showingCodeSearch && _config != null);
             }
@@ -286,13 +338,21 @@ namespace SimplyLocalize.Editor.Windows
         }
         private void BuildScope()
         {
-            if (scopeBar == null) return; scopeBar.Clear(); if (_config == null || _activeTabIndex == 7) return;
+            if (scopeBar == null) return;
+            scopeBar.Clear();
+            bool sourcesPage = _activeTabIndex == SettingsTab && showingSources;
+            if (_config == null || _activeTabIndex == 3 || _activeTabIndex == DiagnosticsRoute && showResourceDiagnostics
+                || _activeTabIndex == SettingsTab && !sourcesPage) return;
             var channelOptions = _config.Channels.Select(c => c.Id).ToList();
             if (!string.IsNullOrEmpty(channelId) && !channelOptions.Contains(channelId)) channelOptions.Add(channelId);
             string FormatChannel(string id) => _config.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? "Unavailable channel";
             var channel = new DropdownField("Channel", channelOptions, channelId, FormatChannel, FormatChannel) { name = "channelSelector" };
             channel.style.flexGrow = 1; channel.style.minWidth = 240;
+            channel.labelElement.style.minWidth = channel.labelElement.style.width = 54;
+            channel.style.marginTop = channel.style.marginBottom = 6;
+            scopeBar.style.alignItems = Align.Center;
             channel.RegisterValueChangedCallback(e => { try { if (!TrySelectContext(e.newValue)) channel.SetValueWithoutNotify(channelId); } catch (Exception error) { channel.SetValueWithoutNotify(channelId); ShowError(error.Message); } }); scopeBar.Add(channel);
+            if (_activeTabIndex == 2) { channel.style.maxWidth = 420; return; }
             var definition = _config.Channels.FirstOrDefault(c => c.Id == channelId); if (definition == null) return;
             var setOptions = definition.SetIds.ToList();
             // Display a lost draft route without silently selecting a valid replacement.
@@ -301,11 +361,32 @@ namespace SimplyLocalize.Editor.Windows
                 : definition.SetIds.Contains(id) ? _config.Sets.FirstOrDefault(s => s.Id == id)?.Name ?? "Unavailable set" : "Unavailable set";
             var set = new DropdownField("Content set", setOptions, setId ?? "", FormatSet, FormatSet) { name = "setSelector" };
             set.style.flexGrow = 1; set.style.minWidth = 240; set.SetEnabled(definition.SetIds.Count > 0);
+            set.labelElement.style.minWidth = set.labelElement.style.width = 74;
+            set.style.marginLeft = 12;
             set.RegisterValueChangedCallback(e => { try { if (!TrySelectContext(channelId, e.newValue)) set.SetValueWithoutNotify(setId); } catch (Exception error) { set.SetValueWithoutNotify(setId); ShowError(error.Message); } }); scopeBar.Add(set);
+            var sources = new Button(() => { if (sourcesPage) ShowTab(SettingsTab); else ShowSources(); })
+            {
+                name = sourcesPage ? "backToSettings" : "openSources",
+                text = sourcesPage ? "Project settings" : "Sources",
+                tooltip = sourcesPage ? "Manage all channels and content sets." : "View files, loading and connections for this set."
+            };
+            sources.SetEnabled(sourcesPage || !string.IsNullOrEmpty(setId));
+            scopeBar.Add(sources);
         }
         private void BuildActiveView()
         {
-            if (_activeTabIndex == 8) { new DiagnosticsTab().Build(_tabContent); return; }
+            if (_activeTabIndex == DiagnosticsRoute)
+            {
+                if (_config == null || showResourceDiagnostics) new DiagnosticsTab().Build(_tabContent);
+                else
+                {
+                    bool inspect = inspectCoverageEntry;
+                    inspectCoverageEntry = false;
+                    _tabContent.Add(new EntryDiagnosticsView(_config, channelId, setId, lookup ??= new(),
+                        OpenCoverageIssue, () => ShowSources(), inspect));
+                }
+                return;
+            }
             if (_config == null)
             {
                 if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The project config is unavailable.");
@@ -313,7 +394,7 @@ namespace SimplyLocalize.Editor.Windows
                 return;
             }
             _config.ValidateOrThrow();
-            bool needsSet = _activeTabIndex == 0 || _activeTabIndex == 1 || _activeTabIndex == 4 || _activeTabIndex == 5 || _activeTabIndex == 6;
+            bool needsSet = _activeTabIndex == 0 || _activeTabIndex == 1 || _activeTabIndex == CoverageTab || _activeTabIndex == 5 || _activeTabIndex == 6;
             if (needsSet && string.IsNullOrEmpty(setId))
             {
                 if (parkedText.Count > 0 || entryDraft?.IsPending == true || AuxiliaryPending) ShowRecovery("The original content set is unavailable.");
@@ -339,14 +420,19 @@ namespace SimplyLocalize.Editor.Windows
                     if (entryDraft?.IsPending != true && selectedAsset != null) assetView.SelectEntry(selectedAsset); break;
                 case 2: view = new ProjectLanguagesView(_config, this, channelId, Changed, EditAppearance); break;
                 case 3: appearanceView = new ProjectAppearanceView(_config, appearanceLanguage, Changed, LocalizationEditorReaders.ReadAppearance); appearanceView.DraftChanged += UpdateUnsaved; view = appearanceView; break;
-                case 4:
+                case CoverageTab:
                     var coverage = new ProjectCoverageView(codeSession, _config, channelId, setId, LocalizationEditorReaders.Text, LocalizationEditorReaders.Assets);
                     coverage.OpenIssue += OpenCoverageIssue;
+                    coverage.InspectIssue += InspectCoverageIssue;
                     coverage.SetPendingDraftCount(parkedText.Count);
                     coverage.SaveDrafts += () => SavePendingChanges(); view = coverage; break;
                 case 5: autoView = new ProjectAutoLocalizeView(_config, channelId, setId, Changed); view = autoView; break;
                 case 6: toolsView = new ProjectToolsView(_config, channelId, setId, Changed); view = toolsView; break;
-                case 7: view = new ProjectSettingsView(_config, Changed, id => { if (TrySelectContext(id)) ShowTab(2); }, TrySelectConfig); break;
+                case SettingsTab:
+                    view = showingSources
+                        ? ProjectSettingsView.ForSources(_config, channelId, setId, Changed, EditAppearance)
+                        : new ProjectSettingsView(_config, Changed, id => { if (TrySelectContext(id)) ShowTab(2); }, TrySelectConfig, OpenSetSources);
+                    break;
                 default:
                     var tab = (IEditorTab)Activator.CreateInstance(customTabs[_activeTabIndex - Builtins.Length].type);
                     disposableView = tab as IDisposable;
@@ -375,17 +461,45 @@ namespace SimplyLocalize.Editor.Windows
             }
             if (textView != null) parkedText.Clear();
         }
-        private ToolbarButton EntryModeButton(string label, int route)
+        private ToolbarButton EntryModeButton(string label, int route) =>
+            ModeButton(label, label.ToLowerInvariant() + "Mode", route == _activeTabIndex, () => ShowTab(route));
+        private static ToolbarButton ModeButton(string label, string name, bool selected, Action open)
         {
-            var button = new ToolbarButton(() => ShowTab(route)) { text = label, name = label.ToLowerInvariant() + "Mode" };
-            button.style.minWidth = 56;
-            if (route == _activeTabIndex)
-            {
-                button.style.unityFontStyleAndWeight = FontStyle.Bold;
-                button.style.borderBottomWidth = 2;
-                button.style.borderBottomColor = new Color(0.2f, 0.5f, 0.9f);
-            }
+            var button = new ToolbarButton(open) { text = label, name = name };
+            LocalizationEditorStyle.Subtab(button, selected);
             return button;
+        }
+
+        private Toolbar DiagnosticModes()
+        {
+            void Switch(bool resources)
+            {
+                if (resources == showResourceDiagnostics) return;
+                showResourceDiagnostics = resources;
+                BuildUI();
+            }
+            var modes = new Toolbar { name = "diagnosticModes", style = { flexShrink = 0 } };
+            modes.Add(ModeButton("Entry lookup", "diagnosticEntry", !showResourceDiagnostics, () => Switch(false)));
+            modes.Add(ModeButton("Resources", "diagnosticResources", showResourceDiagnostics, () => Switch(true)));
+            return modes;
+        }
+
+        private void InspectCoverageIssue(Utilities.CoverageWarning issue)
+        {
+            var set = _config.Sets.FirstOrDefault(s => s.Id == setId);
+            var entry = set?.Entries.FirstOrDefault(e => e.Id == issue.EntryId);
+            if (entry == null || !_config.Channels.Any(c => c.Id == channelId && c.SetIds.Contains(setId)
+                && c.Languages.Contains(issue.LanguageCode)))
+            { ShowError("This entry or language has changed. Check saved data again."); return; }
+            var previous = lookup;
+            bool resources = showResourceDiagnostics;
+            lookup = new EntryDiagnosticsView.Selection { Key = entry.Key, Language = issue.LanguageCode };
+            showResourceDiagnostics = false;
+            inspectCoverageEntry = true;
+            if (ShowTab(DiagnosticsRoute)) return;
+            lookup = previous;
+            showResourceDiagnostics = resources;
+            inspectCoverageEntry = false;
         }
 
         private void OpenCoverageIssue(Utilities.CoverageWarning issue)

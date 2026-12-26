@@ -175,6 +175,22 @@ namespace SimplyLocalize.Tests
             var config = Create(); config.Sets[0].SetSources("en", new LocalizationSourceReference("custom", "remote-table", LocalizationSourceKind.TextTable)); Save(config);
             Assert.DoesNotThrow(BuildCheck); Assert.That(Localization.IsInitialized, Is.False); LogAssert.NoUnexpectedReceived();
         }
+        [Test] public void StartupCheckRejectsBrokenBuiltInTablesWithoutChangingTheConfig()
+        {
+            var config = Create();
+            var set = config.Sets[0];
+            set.AddEntry("Title");
+            Save(config);
+            var prior = File.ReadAllBytes(Startup);
+            string file = Root + "/Resources/" + set.Sources.Single(b => b.Language == "en").Sources.Single().Address + ".json";
+            File.WriteAllText(file, "{\"translations\":{\"Title\":\"A\",\"Title\":\"B\"}}");
+            StringAssert.Contains(file, Assert.Throws<BuildFailedException>(BuildCheck).Message);
+            CollectionAssert.AreEqual(prior, File.ReadAllBytes(Startup));
+            File.WriteAllText(file, "{\"translations\":{\"Title\":\"A\"}}");
+            Assert.DoesNotThrow(BuildCheck);
+            Assert.IsFalse(Localization.IsInitialized);
+        }
+
         [Test] public void BuildGateAllowsExplicitBootstrapWithoutStartupConfig()
         { Config("Manual.asset"); Assert.DoesNotThrow(BuildCheck); Assert.That(File.Exists(Startup), Is.False); }
         [Test] public void BuildGateRejectsWrongTypeAtStartupAddress()

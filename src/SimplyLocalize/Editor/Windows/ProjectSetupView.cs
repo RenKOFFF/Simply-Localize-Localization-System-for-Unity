@@ -18,13 +18,12 @@ namespace SimplyLocalize.Editor.Windows
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             if (configured == null) throw new ArgumentNullException(nameof(configured));
             name = "projectSetup";
-            style.flexGrow = 1; style.paddingTop = 24; style.paddingLeft = style.paddingRight = 24;
-            contentContainer.style.maxWidth = 720; contentContainer.style.width = Length.Percent(100); contentContainer.style.alignSelf = Align.Center;
-            var heading = new Label("Set up localization"); heading.style.fontSize = 20;
-            heading.style.unityFontStyleAndWeight = FontStyle.Bold; heading.style.marginBottom = 12; Add(heading);
-            Add(new Label("Choose the languages for your project. Main and Common are ready to use; independent channels can be added when you need them.") { style = { whiteSpace = WhiteSpace.Normal } });
+            LocalizationEditorStyle.Page(this);
+            var heading = new Label("Set up localization"); heading.style.fontSize = 18;
+            heading.style.unityFontStyleAndWeight = FontStyle.Bold; heading.style.marginBottom = 6; Add(heading);
+            Add(new Label("Setup creates the Main channel and a Common text table for each language.")
+                { style = { whiteSpace = WhiteSpace.Normal } });
             var languages = new SetupLanguagePicker(owner); Add(languages);
-            var path = new Label(LocalizationProjectAuthoring.ConfigAssetPath); path.style.fontSize = 10; path.style.whiteSpace = WhiteSpace.Normal; path.style.marginTop = 16; Add(path);
             var message = new HelpBox("", HelpBoxMessageType.Error) { name = "setupMessage" }; message.style.display = DisplayStyle.None;
             var create = new Button(() =>
             {
@@ -38,14 +37,22 @@ namespace SimplyLocalize.Editor.Windows
                 catch (Exception error) { message.text = error.Message; message.style.display = DisplayStyle.Flex; }
             }) { name = "createConfig", text = "Create localization" };
             languages.Changed += () => create.SetEnabled(languages.Selected.Count > 0);
-            create.SetEnabled(languages.Selected.Count > 0); LanguagePickerStyle.Primary(create); create.style.marginTop = 16; create.style.height = 30;
-            Add(create); Add(message);
-            Add(ProjectSettingsView.ConfigPicker(null, config =>
+            create.SetEnabled(languages.Selected.Count > 0);
+            LocalizationEditorStyle.Primary(create);
+            var actions = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap,
+                alignItems = Align.Center, marginTop = 12, marginBottom = 12 } };
+            actions.Add(create);
+            actions.Add(new Label(LocalizationProjectAuthoring.ConfigAssetPath)
+                { tooltip = "Project configuration path", style = { whiteSpace = WhiteSpace.Normal, marginLeft = 8 } });
+            Add(actions);
+            var existing = ProjectSettingsView.ConfigPicker(null, config =>
             {
                 if (config == null) return false;
                 if (selectExisting != null) return selectExisting(config);
                 configured(config); return true;
-            }, error => { message.text = error; message.style.display = DisplayStyle.Flex; }));
+            }, error => { message.text = error; message.style.display = DisplayStyle.Flex; });
+            Add(existing);
+            Add(message);
         }
     }
 }

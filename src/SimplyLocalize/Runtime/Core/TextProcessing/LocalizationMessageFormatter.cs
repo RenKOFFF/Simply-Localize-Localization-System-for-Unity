@@ -39,6 +39,9 @@ namespace SimplyLocalize.TextProcessing
                 if (templates.Count >= MaxTemplates) templates.Remove(insertionOrder.Dequeue());
                 templates.Add(value.Text, template); insertionOrder.Enqueue(value.Text);
             }
+            // The parser resolves escaped braces. Only a literal token can skip all locale work.
+            if (template.Tokens.Count == 1 && template.Tokens[0].Type == TokenType.Text)
+                return template.Tokens[0].Text;
             string cultureCode = ValueCulture == LocalizationValueCulture.RequestedLanguage ? value.RequestedLanguage : value.Language;
             IFormatProvider culture = CultureInfo.InvariantCulture;
             if (ValueCulture != LocalizationValueCulture.Invariant)

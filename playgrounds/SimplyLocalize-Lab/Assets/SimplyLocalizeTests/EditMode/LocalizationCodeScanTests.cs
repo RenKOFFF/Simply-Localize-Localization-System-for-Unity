@@ -56,6 +56,19 @@ namespace SimplyLocalize.Tests
             Assert.That(report.Hits.All(h => h.File == path), Is.True);
         }
 
+        [Test] public void ScanSummaryExplainsEmptyResultsAndKeepsWarningsWhenFiltered()
+        {
+            var empty = new LocalizationCodeScan.Report();
+            Assert.That(LocalizationCodeSearchView.Describe(empty, 0, false, false), Does.Contain("0 scripts read").And.Contain("build target"));
+            string noCalls = LocalizationCodeSearchView.Describe(Run("class Example {}"), 0, false, false);
+            Assert.That(noCalls, Does.Contain("No localization calls").And.Not.Contain("0 unavailable"));
+            var report = Run("Localization.Get(\"Missing\"); Localization.Get(key);");
+            report.Hits.Add(new LocalizationCodeScan.Hit { State = LocalizationCodeScan.Status.ReadError });
+            string filtered = LocalizationCodeSearchView.Describe(report, 0, true, true);
+            Assert.That(filtered, Does.Contain("No matching calls").And.Contain("1 unavailable").And.Contain("1 dynamic")
+                .And.Contain("1 unreadable").And.Contain("outdated"));
+        }
+
         [Test] public void ReportsEveryCallForTheSameKey()
         {
             var report = Run("Localization.Get(\"UI/\\u0050lay\"); GameText.Get(@\"UI/Play\");");

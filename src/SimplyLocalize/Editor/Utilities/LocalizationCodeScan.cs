@@ -23,6 +23,7 @@ namespace SimplyLocalize.Editor.Utilities
         {
             private readonly Dictionary<string, LocalizationEntryKind> main = new(StringComparer.Ordinal);
             private readonly HashSet<string> all = new(StringComparer.Ordinal);
+            private readonly Dictionary<string, HashSet<string>> texts = new(StringComparer.Ordinal);
 
             internal Catalog(LocalizationProjectConfig config)
             {
@@ -31,10 +32,16 @@ namespace SimplyLocalize.Editor.Utilities
                     foreach (var entry in set.Entries)
                     {
                         all.Add(entry.Key);
+                        if (entry.Kind == LocalizationEntryKind.Text && config.MainChannel.SetIds.Contains(set.Id))
+                        {
+                            if (!texts.TryGetValue(set.Id, out var keys)) texts[set.Id] = keys = new HashSet<string>(StringComparer.Ordinal);
+                            keys.Add(entry.Key);
+                        }
                         if (set.Id == defaultSet) main[entry.Key] = entry.Kind;
                     }
             }
 
+            internal bool ContainsText(string set, string key) => texts.TryGetValue(set, out var keys) && keys.Contains(key);
             internal bool Contains(string key, LocalizationEntryKind? kind) => kind.HasValue
                 ? main.TryGetValue(key, out var actual) && actual == kind : all.Contains(key);
         }
@@ -43,14 +50,17 @@ namespace SimplyLocalize.Editor.Utilities
         {
             internal int Files, Calls, Dynamic, Missing;
             internal readonly List<Hit> Hits = new();
+            internal readonly List<Hit> Literals = new();
         }
 
-        internal static Report Run(IEnumerable<string> paths, Catalog catalog, IEnumerable<string> wrappers, CancellationToken token = default)
+        internal static Report Run(IEnumerable<string> paths, Catalog catalog, IEnumerable<string> wrappers, CancellationToken token = default,
+            ISet<string> reviewKeys = null, IReadOnlyDictionary<string, string> sources = null)
         {
             var methods = new Dictionary<string, (LocalizationEntryKind? Kind, int Position)>(StringComparer.Ordinal);
             foreach (string prefix in new[] { "Localization.", "SimplyLocalize.Localization." })
             {
                 methods[prefix + "Get"] = methods[prefix + "HasKey"] = (LocalizationEntryKind.Text, 1);
+                methods[prefix + "GetFromSet"] = methods[prefix + "HasKeyInSet"] = (LocalizationEntryKind.Text, 2);
                 methods[prefix + "GetAsset"] = (LocalizationEntryKind.Asset, 1);
             }
             foreach (string wrapper in wrappers)
@@ -65,16 +75,20 @@ namespace SimplyLocalize.Editor.Utilities
             {
                 token.ThrowIfCancellationRequested();
                 string source;
-                try { source = File.ReadAllText(path); }
+                try { source = sources == null ? File.ReadAllText(path) : sources[path]; }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
                     report.Hits.Add(new Hit { File = path, Key = ex.Message, State = Status.ReadError });
                     continue;
                 }
                 report.Files++;
-                var tokens = new Lexer(source).Read();
+                var tokens = new Lexer(source, token).Read();
+                if (reviewKeys != null)
+                    foreach (var t in tokens.Where(t => t.Literal && reviewKeys.Contains(t.Value)))
+                        report.Literals.Add(new Hit { File = path, Line = t.Line, Key = t.Value, Method = "Check literal" });
                 for (int i = 0; i + 2 < tokens.Count; i++)
                 {
+                    if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
                     if (!tokens[i].Identifier || !receivers.Contains(tokens[i].Value)) continue;
                     if (i > 0 && tokens[i - 1].Value == ".") continue;
                     if (i >= 3 && tokens[i - 1].Value == ":" && tokens[i - 2].Value == ":" && tokens[i - 3].Value != "global") continue;
@@ -112,6 +126,12 @@ namespace SimplyLocalize.Editor.Utilities
                     if (!literal) report.Dynamic++;
                     string value = literal ? tokens[arg].Value : null;
                     var state = !literal ? Status.Dynamic : catalog.Contains(value, lookup.Kind) ? Status.Found : Status.Missing;
+                    if (literal && lookup.Kind == LocalizationEntryKind.Text && lookup.Position == 2)
+                    {
+                        state = !tokens[open + 1].Literal || tokens[open + 2].Value != "," ? Status.Dynamic
+                            : catalog.ContainsText(tokens[open + 1].Value, value) ? Status.Found : Status.Missing;
+                        if (state == Status.Dynamic) report.Dynamic++;
+                    }
                     if (state == Status.Missing) report.Missing++;
                     report.Hits.Add(new Hit { File = path, Line = tokens[i].Line, Method = method, Key = value, State = state });
                 }
@@ -165,6 +185,9 @@ namespace SimplyLocalize.Editor.Utilities
             return tokens.Count;
         }
 
+        internal static IEnumerable<(int line, string value)> StringLiterals(string source) =>
+            new Lexer(source).Read().Where(t => t.Literal).Select(t => (t.Line, t.Value));
+
         private readonly struct Token
         {
             internal readonly string Value;
@@ -177,12 +200,14 @@ namespace SimplyLocalize.Editor.Utilities
         private sealed class Lexer
         {
             private readonly string source;
+            private readonly CancellationToken cancellation;
             private int pos, line = 1;
             private readonly List<Token> embedded = new();
-            internal Lexer(string source) { this.source = source; }
+            internal Lexer(string source, CancellationToken cancellation = default) { this.source = source; this.cancellation = cancellation; }
             private char At(int offset = 0) => pos + offset < source.Length ? source[pos + offset] : '\0';
             private void Skip()
             {
+                if ((pos & 4095) == 0) cancellation.ThrowIfCancellationRequested();
                 if (At() == '\n' || (At() == '\r' && At(1) != '\n')) line++;
                 pos++;
             }

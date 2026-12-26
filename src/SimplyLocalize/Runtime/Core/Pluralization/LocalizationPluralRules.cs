@@ -15,6 +15,8 @@ namespace SimplyLocalize.Pluralization
         }
         public PluralRuleInfo GetRuleInfo(string language)
         {
+            // Runtime values already carry canonical codes. Normalize aliases on a miss.
+            if (language != null && cache.TryGetValue(language, out var cached)) return cached;
             string code = LocalizationLanguageCode.Normalize(language);
             if (cache.TryGetValue(code, out var result)) return result;
             string parent = code;

@@ -1,0 +1,125 @@
+.settings-card > .unity-label {
+    margin-bottom: 6px;
+}
+
+.settings-card .unity-button {
+    min-height: 23px;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-radius: 4px;
+}
+
+.settings-card .settings-check {
+    margin-right: 20px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+
+.settings-card .settings-check .unity-toggle__text {
+    margin-left: 6px;
+}
+
+.delivery-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.delivery-row > .unity-label {
+    flex-grow: 1;
+    margin-bottom: 0;
+}
+
+.delivery-row > .unity-help-box {
+    flex-basis: 100%;
+}
+
+.pack-header {
+    margin-top: 0;
+}
+
+#languagePackDetails {
+    margin-right: 18px;
+}
+
+#languagePackDetails .unity-toggle__text {
+    font-size: 13px;
+    -unity-font-style: bold;
+}
+
+#languagePackForm {
+    border-top-width: 1px;
+    border-top-color: rgba(128, 128, 128, 0.35);
+    margin-top: 10px;
+    padding-top: 3px;
+}
+
+.pack-pair {
+    flex-direction: row;
+    flex-grow: 1;
+}
+
+.pack-fields > .pack-pair {
+    flex-basis: 0;
+}
+
+.pack-fields.compact > .pack-pair {
+    flex-basis: 100%;
+}
+
+.pack-pair > .unity-base-field {
+    flex-grow: 1;
+    flex-basis: 0;
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: 6px;
+    margin-bottom: 4px;
+}
+
+.pack-pair .unity-base-field__label {
+    min-width: 0;
+    margin-bottom: 5px;
+    margin-right: 0;
+}
+
+.pack-pair .unity-base-field__input {
+    min-height: 25px;
+    padding-left: 6px;
+}
+
+#languagePackMode, #languagePackDisplayName, #languagePackSample {
+    margin-right: 12px;
+}
+
+#languagePackCode {
+    margin-right: 10px;
+}
+
+#languagePackForm .compact #languagePackCode {
+    margin-right: 3px;
+}
+
+#languagePackAdvanced {
+    flex-shrink: 0;
+}
+
+#addChannel, #addSet {
+    min-width: 100px;
+}
+
+#languagePackForm .pack-actions {
+    margin-top: 9px;
+}
+
+#languagePackFilename {
+    flex-grow: 1;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -unity-text-align: middle-right;
+    margin-right: 10px;
+}
+
+#languagePackStatus {
+    margin-top: 8px;
+}

@@ -21,6 +21,7 @@ namespace SimplyLocalize.Editor.Data
         private readonly HashSet<string> included;
         private readonly Dictionary<string, Document> documents = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Document> addresses = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, LocalizationSourceReference> textRoutes = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> originalRoutes = new(StringComparer.Ordinal);
         private readonly HashSet<string> initialPaths, initialAddresses;
         private bool committed, disposed;
@@ -64,6 +65,9 @@ namespace SimplyLocalize.Editor.Data
                     {
                         string path = reader.ResolveAssetPath(source);
                         if (!documents.TryGetValue(path, out var document)) documents.Add(path, document = new Document(path));
+                        if (addresses.TryGetValue(source.Address, out var previous) && previous != document)
+                            throw new InvalidOperationException("Conflicting logical table address: " + source.Address);
+                        textRoutes[source.Address] = source.Copy();
                         addresses[source.Address] = document;
                     }
                 }
@@ -111,8 +115,41 @@ namespace SimplyLocalize.Editor.Data
         { EnsureOpen(); Entry(entryId); return (notes ??= new ProjectNotesDocument(original)).Get(entryId); }
         public void SetDescription(string entryId, string description)
         { EnsureOpen(); Entry(entryId); (notes ??= new ProjectNotesDocument(original)).Set(entryId, description); }
+        // Index once for the addition, then independently recheck the project at commit.
+        private ResourcesEditorTextReader languagePaths;
+        private HashSet<string> languageAddresses;
+
+        // Appending a new language needs no access to the existing providers or documents.
+        // Keep the set excluded from translation edits, even if a source fails to register.
+        internal void AppendLanguageSource(string setId, string language, string path, byte[] existing)
+        {
+            EnsureOpen();
+            language = LocalizationLanguageCode.Normalize(language);
+            if (original.Languages.Any(l => l.Code == language) || included.Contains(setId))
+                throw new InvalidOperationException("Use an isolated edit for a new language.");
+            string address = ResourcesEditorTextReader.ResourceAddress(path);
+            languagePaths ??= new ResourcesEditorTextReader();
+            languageAddresses ??= new HashSet<string>(Draft.Sets.SelectMany(s => s.Sources).SelectMany(b => b.Sources)
+                .Where(s => s.IsProjectTable).Select(s => s.Address), StringComparer.OrdinalIgnoreCase);
+            if (!languageAddresses.Add(address))
+                throw new IOException("Source address already in use: " + address);
+            if (!originalRoutes.ContainsKey(setId)) originalRoutes.Add(setId, Routes(original.Sets.Single(s => s.Id == setId)));
+            included.Add(setId);
+            try
+            {
+                if (existing == null) CreateTextSource(setId, language, path, languagePaths);
+                else
+                {
+                    RegisterTextSource(setId, language, path, languagePaths);
+                    if (!EditorFileTransaction.Equal(existing, documents[path].Before)) throw new IOException("Source changed: " + path);
+                }
+            }
+            finally { included.Remove(setId); }
+        }
         /// <summary>Stages a new empty JSON and its exact source binding. Existing files/addresses are never adopted or overwritten.</summary>
-        public void CreateTextSource(string setId, string language, string assetPath)
+        public void CreateTextSource(string setId, string language, string assetPath) =>
+            CreateTextSource(setId, language, assetPath, null);
+        private void CreateTextSource(string setId, string language, string assetPath, ResourcesEditorTextReader index)
         {
             EnsureOpen(); RequireIncluded(setId); var set = Set(setId);
             language = LocalizationLanguageCode.Normalize(language);
@@ -124,7 +161,7 @@ namespace SimplyLocalize.Editor.Data
                 throw new ArgumentException("Choose a JSON file inside a non-Editor Resources folder.", nameof(assetPath));
             if (File.Exists(assetPath) || Directory.Exists(assetPath) || File.Exists(assetPath + ".meta") || addresses.ContainsKey(address))
                 throw new IOException("Source destination already exists: " + assetPath);
-            if (AssetDatabase.GetAllAssetPaths().Any(p => !AssetDatabase.IsValidFolder(p) && string.Equals(ResourcesEditorTextReader.ResourceAddress(p), address, StringComparison.OrdinalIgnoreCase)))
+            if ((index ?? new ResourcesEditorTextReader()).HasAddress(address))
                 throw new IOException("Resources address already exists: " + address);
             var document = new Document(assetPath, create: true); documents.Add(assetPath, document); addresses.Add(address, document);
             var sources = set.Sources.FirstOrDefault(s => s.Language == language)?.Sources ?? Array.Empty<LocalizationSourceReference>();
@@ -137,7 +174,9 @@ namespace SimplyLocalize.Editor.Data
             Locate(Documents(set, language), entry.Key)?.WritableText.Property(entry.Key)?.Remove();
         }
         /// <summary>Registers an existing exact text asset without changing its contents or inventing entry IDs.</summary>
-        public void RegisterTextSource(string setId, string language, string assetPath)
+        public void RegisterTextSource(string setId, string language, string assetPath) =>
+            RegisterTextSource(setId, language, assetPath, null);
+        private void RegisterTextSource(string setId, string language, string assetPath, ResourcesEditorTextReader index)
         {
             EnsureOpen(); RequireIncluded(setId); var set = Set(setId); language = LocalizationLanguageCode.Normalize(language);
             if (!Draft.Languages.Any(l => l.Code == language)) throw new ArgumentException("Add the language definition before its source.");
@@ -145,9 +184,11 @@ namespace SimplyLocalize.Editor.Data
             string address = ResourcesEditorTextReader.ResourceAddress(assetPath);
             var source = new LocalizationSourceReference("resources", address, LocalizationSourceKind.TextTable);
             if (AssetDatabase.GetMainAssetTypeAtPath(assetPath) == null) AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport);
-            var reader = new ResourcesEditorTextReader();
+            var reader = index ?? new ResourcesEditorTextReader();
             if (reader.ResolveAssetPath(source) != assetPath) throw new ArgumentException("Source path does not match its Resources address.");
             if (!documents.TryGetValue(assetPath, out var document)) documents.Add(assetPath, document = new Document(assetPath));
+            if (addresses.TryGetValue(address, out var previous) && previous != document)
+                throw new InvalidOperationException("Conflicting logical table address: " + address);
             addresses[address] = document;
             var sources = set.Sources.FirstOrDefault(s => s.Language == language)?.Sources ?? Array.Empty<LocalizationSourceReference>();
             if (sources.Any(s => s.ProviderId == source.ProviderId && s.Kind == source.Kind && string.Equals(s.Address, address, StringComparison.OrdinalIgnoreCase))) return;
@@ -161,7 +202,8 @@ namespace SimplyLocalize.Editor.Data
             if (previous == key) return;
             if (set.Entries.Any(e => e.Key == key)) throw new ArgumentException("Target key already exists in this set.", nameof(key));
             var locations = AllLocations(set, previous);
-            if (locations.Any(d => d.Text.Property(key) != null)) throw new InvalidOperationException("Target key already exists in a source. Resolve the conflict before renaming.");
+            var conflict = AllLocations(set, key).FirstOrDefault();
+            if (conflict != null) throw new InvalidOperationException($"Target key '{key}' already exists at {conflict.Path}. Resolve the conflict before renaming.");
             set.RenameEntry(entryId, key);
             foreach (var document in locations)
             {
@@ -206,18 +248,25 @@ namespace SimplyLocalize.Editor.Data
                 if (!OtherEntryUses(document, entry.Key, entryId)) document.WritableText.Property(entry.Key).Remove();
         }
 
-        public LocalizationProjectChange Commit() => CommitWithNativeFiles(null, null);
-        internal LocalizationProjectChange CommitWithNativeFiles(IReadOnlyDictionary<string, byte[]> nativeFiles, Action<EditorFileTransaction> writeNative)
+        internal IEnumerable<string> TextPaths => documents.Values.Select(d => d.ReadPath);
+        internal readonly List<LocalizationProjectChange.FileChange> ScriptChanges = new();
+        public LocalizationProjectChange Commit() => CommitCore(null, null, null);
+        internal LocalizationProjectChange CommitWithBackup(MigrationBackup backup) => CommitCore(null, null, backup);
+        internal LocalizationProjectChange CommitWithNativeFiles(IReadOnlyDictionary<string, byte[]> nativeFiles, Action<EditorFileTransaction> writeNative) =>
+            CommitCore(nativeFiles, writeNative, null);
+
+        private LocalizationProjectChange CommitCore(IReadOnlyDictionary<string, byte[]> nativeFiles,
+            Action<EditorFileTransaction> writeNative, MigrationBackup backup)
         {
             EnsureOpen(); Draft.ValidateOrThrow();
             var currentPaths = addresses.Count == 0 ? null : new ResourcesEditorTextReader();
             foreach (var pair in addresses)
                 if (pair.Value.Before == null)
                 {
-                    if (AssetDatabase.GetAllAssetPaths().Any(p => !AssetDatabase.IsValidFolder(p) && string.Equals(ResourcesEditorTextReader.ResourceAddress(p), pair.Key, StringComparison.OrdinalIgnoreCase)))
+                    if (currentPaths.HasAddress(pair.Key))
                         throw new IOException("Resources address appeared during the edit: " + pair.Key);
                 }
-                else if (currentPaths.ResolveAssetPath(new("resources", pair.Key, LocalizationSourceKind.TextTable)) != pair.Value.Path)
+                else if (currentPaths.ResolveAssetPath(textRoutes.TryGetValue(pair.Key, out var routeSource) ? routeSource : new("resources", pair.Key, LocalizationSourceKind.TextTable)) != pair.Value.Path)
                     throw new InvalidOperationException("Source address changed. Reload before saving: " + pair.Key);
             var textFiles = documents.Values.Select(d => new LocalizationProjectChange.FileChange(d.ReadPath, d.Before, d.Encode())).ToArray();
             var files = notes == null ? textFiles : textFiles.Concat(new[] { new LocalizationProjectChange.FileChange(notes.Path, notes.Before, notes.Encode()) }).ToArray();
@@ -228,8 +277,9 @@ namespace SimplyLocalize.Editor.Data
                     if (set == null || Routes(set) != route.Value)
                         throw new InvalidOperationException("Source routing changed while editing text. Save routing separately, then open a fresh text edit.");
                 }
-            var change = new LocalizationProjectChange(original, configPath, originalJson, ConfigJson(Draft), originalBytes, files);
-            change.Apply(nativeFiles, writeNative); committed = true; return change;
+            var change = new LocalizationProjectChange(original, configPath, originalJson, ConfigJson(Draft), originalBytes, files.Concat(ScriptChanges).ToArray());
+            backup?.PlanWrites(files.Concat(ScriptChanges));
+            change.Apply(nativeFiles, writeNative, backup); committed = true; return change;
         }
         public void Dispose() { if (disposed) return; disposed = true; if (Draft != null) Object.DestroyImmediate(Draft); }
         private void EnsureOpen()
@@ -261,7 +311,7 @@ namespace SimplyLocalize.Editor.Data
             var sources = set.Sources.FirstOrDefault(s => s.Language == language);
             if (sources == null) return Array.Empty<Document>();
             return sources.Sources.Where(s => s.Kind == LocalizationSourceKind.TextTable).Select(s =>
-                s.ProviderId == "resources" && addresses.TryGetValue(s.Address, out var document) ? document
+                s.IsProjectTable && addresses.TryGetValue(s.Address, out var document) ? document
                 : throw new InvalidOperationException("Source routing changed during the edit; open a fresh edit.")).Distinct().ToArray();
         }
         private Document[] AllLocations(LocalizationContentSet set, string key) => set.Sources
@@ -285,13 +335,16 @@ namespace SimplyLocalize.Editor.Data
             if (candidates.Length != 1) throw new InvalidOperationException("Choose an explicit text source for '" + key + "'; register one if none exists.");
             return candidates[0];
         }
+        internal string AddressForPath(string path) => addresses.First(pair => pair.Value.Path == path).Key;
         private bool EntryUses(LocalizationContentSet set, Document document) => set.Sources.SelectMany(s => s.Sources).Any(s =>
-            s.ProviderId == "resources" && s.Kind == LocalizationSourceKind.TextTable &&
-            string.Equals(s.Address, ResourcesEditorTextReader.ResourceAddress(document.Path), StringComparison.OrdinalIgnoreCase));
+            s.IsProjectTable && s.Kind == LocalizationSourceKind.TextTable &&
+            addresses.TryGetValue(s.Address, out var owner) && owner == document);
         private bool OtherEntryUses(Document document, string key, string excludedId) => Draft.Sets.Any(s =>
             s.Entries.Any(e => e.Id != excludedId && e.Kind == LocalizationEntryKind.Text && e.Key == key) && EntryUses(s, document));
+        // Unity turns an unset GUID into an empty string when cloning a newly authored config.
         private static string Routes(LocalizationContentSet set) => JsonConvert.SerializeObject(set.Sources.OrderBy(s => s.Language, StringComparer.Ordinal)
-            .Select(s => new { s.Language, Sources = s.Sources.Where(r => r.Kind == LocalizationSourceKind.TextTable).Select(r => new { r.ProviderId, r.Address }) }));
+            .Select(s => new { s.Language, Sources = s.Sources.Where(r => r.Kind == LocalizationSourceKind.TextTable)
+                .Select(r => new { r.ProviderId, r.Address, AssetGuid = r.AssetGuid ?? "" }) }));
         internal static string ConfigJson(LocalizationProjectConfig config)
         {
             var json = JObject.Parse(EditorJsonUtility.ToJson(config)); json.Remove("m_ObjectHideFlags");
@@ -365,9 +418,9 @@ namespace SimplyLocalize.Editor.Data
         public bool HasChanges => beforeJson != afterJson || files.Any(f => !EditorFileTransaction.Equal(f.Before, f.After));
         internal LocalizationProjectChange(LocalizationProjectConfig config, string path, string beforeJson, string afterJson, byte[] beforeConfig, FileChange[] files)
         { this.config = config; this.path = path; this.beforeJson = beforeJson; this.afterJson = afterJson; this.beforeConfig = beforeConfig; this.files = files; }
-        internal void Apply(IReadOnlyDictionary<string, byte[]> nativeFiles = null, Action<EditorFileTransaction> writeNative = null)
+        internal void Apply(IReadOnlyDictionary<string, byte[]> nativeFiles = null, Action<EditorFileTransaction> writeNative = null, MigrationBackup backup = null)
         {
-            Write(false, beforeConfig, beforeJson, afterJson, nativeFiles, writeNative, true);
+            Write(false, beforeConfig, beforeJson, afterJson, nativeFiles, writeNative, true, backup);
         }
         internal static LocalizationProjectChange CaptureApplied(LocalizationProjectConfig config, string path, string beforeJson,
             string afterJson, byte[] beforeConfig, FileChange[] files)
@@ -389,7 +442,7 @@ namespace SimplyLocalize.Editor.Data
         public void Redo()
         { if (IsApplied) return; Write(false, undoneConfig, beforeJson, afterJson); afterConfig = File.ReadAllBytes(path); isApplied = true; }
         private void Write(bool undo, byte[] expectedConfig, string expectedJson, string targetJson,
-            IReadOnlyDictionary<string, byte[]> nativeFiles = null, Action<EditorFileTransaction> writeNative = null, bool captureInitial = false)
+            IReadOnlyDictionary<string, byte[]> nativeFiles = null, Action<EditorFileTransaction> writeNative = null, bool captureInitial = false, MigrationBackup backup = null)
         {
             if (config == null || AssetDatabase.GetAssetPath(config) != path || LocalizationProjectEdit.ConfigJson(config) != expectedJson)
                 throw new InvalidOperationException("Config changed. Reload before applying this edit.");
@@ -419,9 +472,11 @@ namespace SimplyLocalize.Editor.Data
                     if (changeConfig)
                     {
                         if (LocalizationProjectEdit.ConfigJson(config) != expectedJson) throw new InvalidOperationException("Config changed while saving.");
+                        backup?.BeginWrite(new[] { path });
                         transaction.TouchExternal(path); configTouched = true;
                         EditorJsonUtility.FromJsonOverwrite(targetJson, config); EditorUtility.SetDirty(config); AssetDatabase.SaveAssetIfDirty(config);
                         if (EditorUtility.IsDirty(config)) throw new IOException("Unity did not save the config: " + path);
+                        backup?.Record(path);
                     }
                     writeNative?.Invoke(transaction);
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);

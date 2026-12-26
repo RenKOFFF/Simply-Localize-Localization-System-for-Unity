@@ -44,6 +44,25 @@ namespace SimplyLocalize.Tests
             foreach (string code in new[] { "en", "ru" }) { Write(name + code, "{\"translations\":{}}"); set.SetSources(code, Source(name + code)); }
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport); SaveConfig(); return set;
         }
+        [Test] public void DeepProjectPathSupportsStagingAndRollback()
+        {
+            string parent = Path.GetFullPath(root);
+            int padding = 234 - parent.Length;
+            if (padding < 1) Assert.Ignore("The test root itself exceeds the staging test's directory length.");
+            string folder = Path.Combine(parent, new string('a', padding));
+            Directory.CreateDirectory(folder);
+            string target = Path.Combine(folder, "en.json");
+            var original = new byte[] { 1 };
+            File.WriteAllBytes(target, original);
+            using var transaction = new EditorFileTransaction();
+            transaction.Add(target, original, new byte[] { 2 });
+            transaction.Commit();
+            Assert.That(File.ReadAllBytes(target), Is.EqualTo(new byte[] { 2 }));
+            transaction.Rollback();
+            Assert.That(File.ReadAllBytes(target), Is.EqualTo(original));
+            Assert.That(Directory.GetFiles(folder), Is.EquivalentTo(new[] { target }));
+        }
+
         [Test] public void DraftIsIsolatedAndCommitPreservesUnknownDataAndConfigBytesForTextOnlyEdits()
         {
             byte[] configBefore = File.ReadAllBytes(configPath);
@@ -58,6 +77,22 @@ namespace SimplyLocalize.Tests
             Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(configBefore));
             Assert.Throws<InvalidOperationException>(() => edit.Commit());
         }
+        [Test] public void RenameRejectsUnregisteredDestinationInAnotherFileWithoutChangingDraft()
+        {
+            Write("extra", "{\"translations\":{\"taken\":\"\"}}");
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            config.Sets[0].SetSources("en", Source("en"), Source("extra"));
+            SaveConfig();
+            var before = File.ReadAllBytes(PathFor("en"));
+            var extra = File.ReadAllBytes(PathFor("extra"));
+            using var edit = new LocalizationProjectEdit(config, setId);
+            var error = Assert.Throws<InvalidOperationException>(() => edit.RenameTextEntry(entryId, "taken"));
+            StringAssert.Contains(PathFor("extra"), error.Message);
+            Assert.AreEqual("hello", edit.Draft.Sets[0].Entries[0].Key);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(PathFor("en")));
+            CollectionAssert.AreEqual(extra, File.ReadAllBytes(PathFor("extra")));
+        }
+
         [Test] public void RenameKeepsIdentityAndUndoRedoRestoreBothFilesAndSavedConfig()
         {
             using var edit = new LocalizationProjectEdit(config, setId); edit.RenameTextEntry(entryId, "welcome");

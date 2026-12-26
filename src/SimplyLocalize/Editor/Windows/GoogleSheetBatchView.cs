@@ -43,7 +43,7 @@ namespace SimplyLocalize.Editor.Windows
             this.config = config; this.channel = channel; this.library = library; this.tables = tables;
             this.session = session; this.connect = connect; this.configure = configure; this.busy = busy; this.changed = changed;
             name = "allWorksheets";
-            LanguagePickerStyle.Card(this);
+            LocalizationEditorStyle.Card(this);
             style.paddingBottom = 12;
             Add(content); Add(message);
             RegisterCallback<DetachFromPanelEvent>(_ => pending?.Cancel());
@@ -116,7 +116,7 @@ namespace SimplyLocalize.Editor.Windows
             content.Clear();
             var header = Line(content, 30, false);
             header.style.marginBottom = 9;
-            var title = LanguagePickerStyle.Heading(!preview ? "Worksheets" : Publish ? "Publish preview" : "Sync preview");
+            var title = LocalizationEditorStyle.Heading(!preview ? "Worksheets" : Publish ? "Publish preview" : "Sync preview");
             header.Add(title);
             var selected = batch.Rows.Where(r => r.Selected && r.CanSelect).ToList();
             int changes = selected.Sum(r => r.SelectedCount);
@@ -315,7 +315,7 @@ namespace SimplyLocalize.Editor.Windows
                         button.style.borderLeftColor = button.style.borderRightColor = new Color(.32f, .62f, .94f));
                     button.RegisterCallback<MouseLeaveEvent>(_ => button.style.borderTopColor = button.style.borderBottomColor =
                         button.style.borderLeftColor = button.style.borderRightColor = new Color(.5f, .5f, .5f, .5f));
-                    if (d.Choice == choice) LanguagePickerStyle.Badge(button);
+                    if (d.Choice == choice) LocalizationEditorStyle.Badge(button);
                     versions.Add(button);
                 }
                 Option("Use Unity", SheetChoice.Unity, d.Unity);
@@ -393,7 +393,7 @@ namespace SimplyLocalize.Editor.Windows
             var button = new Button(run) { text = text, name = name };
             button.style.height = 28;
             button.style.paddingLeft = button.style.paddingRight = 9;
-            if (primary) LanguagePickerStyle.Primary(button);
+            if (primary) LocalizationEditorStyle.Primary(button);
             if (name == "batchReview")
             {
                 button.style.backgroundColor = Color.clear;

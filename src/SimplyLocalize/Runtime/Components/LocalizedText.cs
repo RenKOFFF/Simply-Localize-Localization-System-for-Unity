@@ -20,7 +20,8 @@ namespace SimplyLocalize.Components
         public override void Refresh()
         {
             CacheTarget();
-            if (!IsReady) { ClearLocalizedValue(); return; }
+            // Parameter and profile updates can also call Refresh directly while the table is loading.
+            if (!IsReady || WaitingForSet) { ClearLocalizedValue(); return; }
             bool found = TryResolveText(out var value);
             string language = found ? value.Language : Channel.ResolvedLanguage;
             string text = found ? FormatValue(value) : !string.IsNullOrEmpty(_key) ? _key : originalText;

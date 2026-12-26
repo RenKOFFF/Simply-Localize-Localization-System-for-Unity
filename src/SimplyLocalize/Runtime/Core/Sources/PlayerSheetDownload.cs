@@ -41,7 +41,22 @@ namespace SimplyLocalize
                 throw new IOException($"Google requires sign-in ({request.responseCode}). Use a viewer link readable without signing in, or publish this worksheet as CSV.");
             if (request.result != UnityWebRequest.Result.Success)
                 throw new IOException("Worksheet download failed (" + request.responseCode + "): " + request.error);
-            return body.Read();
+            var data = body.Data;
+            // Avoid an extra Unity tick when the whole worksheet fits in one receive buffer.
+            if (data.Count <= 32 * 1024) return Utf8.GetString(data.Array, data.Offset, data.Count);
+            return await Run(() => Utf8.GetString(data.Array, data.Offset, data.Count), token);
+        }
+
+        // Only managed input goes into the worker. UnityWebRequest, providers, leases and
+        // continuations stay on the calling Unity context, including in single-threaded WebGL.
+        internal static Task<T> Run<T>(Func<T> work, CancellationToken token)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(work());
+#else
+            return Task.Run(work, token);
+#endif
         }
 
         private sealed class BoundedDownload : DownloadHandlerScript
@@ -54,7 +69,7 @@ namespace SimplyLocalize
                 bytes.Write(data, 0, length);
                 return true;
             }
-            internal string Read() => Utf8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length);
+            internal ArraySegment<byte> Data => new(bytes.GetBuffer(), 0, (int)bytes.Length);
         }
 
         internal static string Hash(string text)
@@ -67,19 +82,23 @@ namespace SimplyLocalize
         {
             var file = new FileInfo(path);
             if (!file.Exists || file.Length > MaxBytes + 65) return null;
-            string record = File.ReadAllText(path, Utf8);
+            string record;
+            try { record = File.ReadAllText(path, Utf8); }
+            catch (DecoderFallbackException) { return null; }
             if (record.Length < 65 || record[64] != '\n') return null;
             string csv = record.Substring(65);
             return record.StartsWith(Hash(schema + "\n" + csv) + "\n", StringComparison.Ordinal) ? csv : null;
         }
 
-        internal static void SaveCache(string path, string csv, string schema = "")
+        internal static void SaveCache(string path, string csv, string schema = "", CancellationToken token = default)
         {
+            token.ThrowIfCancellationRequested();
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllText(temp, Hash(schema + "\n" + csv) + "\n" + csv, Utf8);
+                token.ThrowIfCancellationRequested();
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
 #if UNITY_WEBGL && !UNITY_EDITOR

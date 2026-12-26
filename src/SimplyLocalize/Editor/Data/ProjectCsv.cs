@@ -222,8 +222,8 @@ namespace SimplyLocalize.Editor.Data
                         if (fileWrites.TryGetValue(row.Key, out var previous) && previous != value) throw new FormatException("Different CSV values target the same shared source key: " + row.Key + " at " + path);
                         fileWrites[row.Key] = value;
                         if (cell != null && cell.Value == value) continue;
-                        string resource = ResourcesEditorTextReader.ResourceAddress(path);
-                        var connections = draft.Sets.SelectMany(s => s.Sources.Where(l => l.Sources.Any(r => r.ProviderId == "resources" && r.Kind == LocalizationSourceKind.TextTable && string.Equals(r.Address, resource, StringComparison.OrdinalIgnoreCase)))
+                        string resource = result.edit.AddressForPath(path);
+                        var connections = draft.Sets.SelectMany(s => s.Sources.Where(l => l.Sources.Any(r => r.IsProjectTable && r.Kind == LocalizationSourceKind.TextTable && string.Equals(r.Address, resource, StringComparison.OrdinalIgnoreCase)))
                             .Select(l => s.Name + " / " + l.Language)).ToArray();
                         if (connections.Length > 1) warnings.Add("Shared source " + resource + ": changes also affect " + string.Join(", ", connections) + ".");
                         result.edit.SetTranslation(row.Id, code, value, address);

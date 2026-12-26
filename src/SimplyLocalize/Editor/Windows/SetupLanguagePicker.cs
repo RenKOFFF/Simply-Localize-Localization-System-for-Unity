@@ -29,18 +29,19 @@ namespace SimplyLocalize.Editor.Windows
         {
             name = "setupLanguagePicker";
             var languages = new VisualElement();
-            LanguagePickerStyle.Card(languages);
+            LocalizationEditorStyle.Card(languages);
             var header = new VisualElement { style = { flexDirection = FlexDirection.Row, justifyContent = Justify.SpaceBetween, alignItems = Align.Center, marginBottom = 12 } };
-            header.Add(LanguagePickerStyle.Heading("Languages"));
-            header.Add(LanguagePickerPopup.CreateButton(window, code => _selected.Any(e => string.Equals(e.Code, code, StringComparison.OrdinalIgnoreCase)), Select));
+            header.Add(LocalizationEditorStyle.Heading("Languages"));
+            var add = LanguagePickerPopup.CreateButton(window, code => _selected.Any(e => string.Equals(e.Code, code, StringComparison.OrdinalIgnoreCase)), Select, primary: false);
+            header.Add(add);
             languages.Add(header);
             _chosen.style.flexDirection = FlexDirection.Row;
             _chosen.style.flexWrap = Wrap.Wrap;
             languages.Add(_chosen);
             Add(languages);
             var defaults = new VisualElement();
-            LanguagePickerStyle.Card(defaults);
-            var title = LanguagePickerStyle.Heading("Language defaults");
+            LocalizationEditorStyle.Card(defaults);
+            var title = LocalizationEditorStyle.Heading("Language defaults");
             title.style.marginBottom = 12;
             defaults.Add(title);
             _default = new DropdownField("Default language", new List<string> { "" }, "", FormatChoice, FormatChoice) { name = "setupDefault" };
@@ -74,7 +75,7 @@ namespace SimplyLocalize.Editor.Windows
                     text = entry.Label + "  ×",
                     tooltip = "Remove from setup selection"
                 };
-                LanguagePickerStyle.Badge(remove);
+                LocalizationEditorStyle.Badge(remove);
                 remove.style.marginRight = 6;
                 remove.style.marginBottom = 6;
                 _chosen.Add(remove);

@@ -80,6 +80,49 @@ public static class ChapterAudioBuild
         var driver = new GameObject("Probe").AddComponent<ChapterAudioProbe>();
 #if TEST_ADDRESSABLES
         driver.tableGuid = source.Address;
+        var textSet = config.AddSet("Battle");
+        config.MainChannel.IncludeSet(textSet.Id);
+        var battleLine = textSet.AddEntry("Wave");
+        var fallback = textSet.AddEntry("OnlyEnglish");
+        EditorUtility.SetDirty(config);
+        AssetDatabase.SaveAssetIfDirty(config);
+        using (var edit = new LocalizationProjectEdit(config, textSet.Id))
+        {
+            foreach (var language in new[] { "en", "ru" })
+            {
+                edit.CreateTextSource(textSet.Id, language, "Assets/Resources/Chapter/" + language + "/Battle.json");
+                edit.SetTranslation(battleLine.Id, language, language == "en" ? "Wave {0}" : "Волна {0}");
+            }
+            edit.SetTranslation(fallback.Id, "en", "Fallback");
+            edit.Commit();
+        }
+        driver.textSet = textSet.Id;
+        LocalizationProjectAuthoring.CreateAppearance(config, "ru");
+        string csv = ProjectCsv.Export(config, includeSources: true);
+        var plan = new LocalMigration(config);
+        Require(plan.Changes && plan.Conflicts.Count == 0, string.Join("\n", plan.Conflicts));
+        plan.Apply();
+        Require(!new LocalMigration(config).Changes, "Second migration must not duplicate data");
+        Require(EditorProjectTextData.Load(config).Entries.Count == 1, "Migrated JSON is not readable");
+        Require(ProjectCsv.Export(config, includeSources: true) == csv, "CSV routing or entry identity changed");
+        Require(!File.Exists("Assets/Resources/Chapter/en/Battle.json"), "Duplicate Resources copy");
+        using (var edit = new LocalizationProjectEdit(config, common.Id, textSet.Id))
+        {
+            edit.MoveTextEntry(battleLine.Id, common.Id);
+            edit.Commit();
+        }
+        using (var edit = new LocalizationProjectEdit(config, common.Id, textSet.Id))
+        {
+            edit.MoveTextEntry(battleLine.Id, textSet.Id);
+            edit.Commit();
+        }
+        Require(ProjectCsv.Export(config, includeSources: true) == csv, "Round-trip between Addressables tables lost data");
+        using (var edit = new LocalizationProjectEdit(config, common.Id))
+        {
+            edit.SetTranslation(common.Entries.Single().Id, "ru", "Привет");
+            edit.Commit();
+        }
+        Debug.Log("PASS: migrated local texts and appearance");
 #endif
         driver.channel = voice.Id;
         driver.set = chapter.Id;
@@ -102,9 +145,11 @@ public static class ChapterAudioBuild
         AddressableAssetSettingsDefaultObject.Settings.BuildAddressablesWithPlayerBuild =
             AddressableAssetSettings.PlayerBuildOption.DoNotBuildWithPlayer;
 #endif
-        var report = BuildPipeline.BuildPlayer(new[] { "Assets/Chapter.unity" }, "Build/Chapter.exe",
-            BuildTarget.StandaloneWindows64, BuildOptions.None);
-        Require(report.summary.result == BuildResult.Succeeded, "Windows build failed");
+        bool web = EditorUserBuildSettings.activeBuildTarget == BuildTarget.WebGL;
+        if (web) PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+        var report = BuildPipeline.BuildPlayer(new[] { "Assets/Chapter.unity" }, web ? "Build/Web" : "Build/Chapter.exe",
+            web ? BuildTarget.WebGL : BuildTarget.StandaloneWindows64, BuildOptions.None);
+        Require(report.summary.result == BuildResult.Succeeded, "Player build failed");
     }
 
     private static void Require(bool passed, string message)

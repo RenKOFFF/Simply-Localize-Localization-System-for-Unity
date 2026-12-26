@@ -60,6 +60,48 @@ namespace SimplyLocalize.Tests
             Assert.That(runtime.InitializeAsync(language).IsCompletedSuccessfully, Is.True, "The in-memory provider completes synchronously; tests do not block on async I/O.");
             return runtime;
         }
+        [Test] public void CachedLiteralsKeepEscapedBracesAndDoNotLoadAgain()
+        {
+            english["label"] = "Open {{menu}}";
+            english["plain"] = "Continue";
+            var runtime = Create("en"); int loads = provider.Loads;
+            for (int i = 0; i < 2; i++)
+            {
+                Assert.That(runtime.Get("plain"), Is.EqualTo("Continue"));
+                Assert.That(runtime.Get("label"), Is.EqualTo("Open {menu}"));
+            }
+            Assert.That(provider.Loads, Is.EqualTo(loads));
+        }
+
+        [Test, Category("Performance")]
+        public void MeasureInMemoryStartupAndWarmReads()
+        {
+            for (int i = 0; i < 2000; i++) english["key" + i] = "Value " + i;
+            Create("en"); // Build the catalog and warm up the in-memory provider before timing.
+            var registry = new LocalizationSourceRegistry(false);
+            registry.Register("test", provider);
+            var timer = new System.Diagnostics.Stopwatch();
+            for (int sample = 0; sample < 5; sample++)
+            {
+                timer.Restart();
+                var start = Localization.InitializeAsync(config, "en", registry);
+                timer.Stop();
+                double startupMs = timer.Elapsed.TotalMilliseconds;
+                try
+                {
+                    Assert.That(start.IsCompletedSuccessfully, Is.True);
+                    Assert.That(Localization.Get("key7"), Is.EqualTo("Value 7"));
+                    int loads = provider.Loads;
+                    timer.Restart();
+                    for (int i = 0; i < 10000; i++) Localization.Get("key7");
+                    timer.Stop();
+                    Assert.That(provider.Loads, Is.EqualTo(loads));
+                    TestContext.WriteLine(FormattableString.Invariant($"Startup(2000) {startupMs:F3} ms, warm Get(10000) {timer.Elapsed.TotalMilliseconds:F3} ms"));
+                }
+                finally { Assert.That(Localization.ShutdownAsync().IsCompletedSuccessfully, Is.True); }
+            }
+        }
+
         [Test] public void PluralUsesResolvedTemplateLanguageAndEmptyTranslationsKeepFallback()
         {
             english["coins"] = "{0} {0|coin|coins}"; russian["coins"] = "";

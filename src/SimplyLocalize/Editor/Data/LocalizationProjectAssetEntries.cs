@@ -46,8 +46,7 @@ namespace SimplyLocalize.Editor.Data
             _ = new LocalizationEntryDefinition(key, LocalizationEntryKind.Asset);
             if (key == before) return;
             if (set.Entries.Any(e => e.Key == key)) throw new ArgumentException("Target key already exists in this set.");
-            var locations = Locations(set, before);
-            if (locations.Any(t => t.HasKey(key))) throw new InvalidOperationException("Target key already exists in a source. Nothing was overwritten.");
+            var locations = Locations(set, before, key);
             set.RenameEntry(entryId, key);
             foreach (var table in locations)
             {
@@ -101,11 +100,25 @@ namespace SimplyLocalize.Editor.Data
             if (tables.Distinct().Count() != tables.Length) throw new InvalidOperationException("The same asset table is connected more than once for " + language + ".");
             return tables;
         }
-        private LocalizationAssetTable[] Locations(LocalizationContentSet set, string key) => set.Sources.Select(s => Locate(Tables(set, s.Language), key)).Where(t => t != null).Distinct().ToArray();
+        private LocalizationAssetTable[] Locations(LocalizationContentSet set, string key, string renameTo = null)
+        {
+            var locations = new List<LocalizationAssetTable>();
+            foreach (var binding in set.Sources)
+            {
+                var tables = Tables(set, binding.Language);
+                // A second table can own the new key even when it has no row for the old one.
+                if (renameTo != null && Locate(tables, renameTo) is LocalizationAssetTable conflict)
+                {
+                    string path = assets.Values.First(a => a.Draft == conflict).Path;
+                    throw new InvalidOperationException($"Target key '{renameTo}' already exists at {path}. Nothing was overwritten.");
+                }
+                var existing = Locate(tables, key);
+                if (existing != null && !locations.Contains(existing)) locations.Add(existing);
+            }
+            return locations.ToArray();
+        }
         private static LocalizationAssetTable Locate(LocalizationAssetTable[] tables, string key)
         {
-            foreach (var table in tables)
-                if (table.Entries.Count(e => e != null && e.key == key) > 1) throw new InvalidOperationException("Duplicate asset key '" + key + "' inside a table.");
             var found = tables.Where(t => t.HasKey(key)).ToArray();
             if (found.Length > 1) throw new InvalidOperationException("Asset key '" + key + "' exists in multiple sources."); return found.SingleOrDefault();
         }
